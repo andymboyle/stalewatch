@@ -1,0 +1,8 @@
+/fsw
+/bin/
+*.db
+*.db-wal
+*.db-shm
+*.log
+.DS_Store
+/scratch/

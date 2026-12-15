@@ -1,0 +1,117 @@
+// Package report builds and renders the read-only commands: status, stale,
+// clients and history. Each command has a Build function that turns database rows
+// plus a Live snapshot into a plain struct (also the --json shape), and a Render
+// function that prints that struct for humans. Build functions do no I/O beyond the
+// store, so tests feed them a temp database and a fabricated Live snapshot.
+//
+// The staleness rule lives here: a tracked process that started before the current
+// fseventsd instance is "possibly stale". It is only "possibly" because fsw cannot
+// see inside another process; many apps (Finder, editors) re-register their
+// FSEvents streams after the daemon restarts, while others (dev servers,
+// tsserver, some CLIs) silently stop receiving events. The list over-reports by
+// design.
+package report
+
+import (
+	"os"
+	"time"
+
+	"github.com/andymboyle/fsw/internal/fseventsd"
+	"github.com/andymboyle/fsw/internal/procs"
+	"github.com/andymboyle/fsw/internal/store"
+)
+
+// Live is what a reader observes directly at call time, independent of how fresh
+// the daemon's data is: the running fseventsd instance and the user's processes.
+type Live struct {
+	Now      time.Time
+	Instance fseventsd.Instance
+	Procs    []procs.Process
+}
+
+// GatherLive collects the live snapshot (pgrep + two ps calls; no root, no top).
+func GatherLive() (Live, error) {
+	inst, err := fseventsd.CurrentInstance()
+	if err != nil {
+		return Live{}, err
+	}
+	list, err := procs.ListUser(os.Getuid())
+	if err != nil {
+		return Live{}, err
+	}
+	return Live{Now: time.Now(), Instance: inst, Procs: list}, nil
+}
+
+// TrackedProcess is a tracked process that is still alive, as shown to users.
+type TrackedProcess struct {
+	PID           int    `json:"pid"`
+	Name          string `json:"name"`
+	StartedAt     string `json:"started_at"`
+	AgeSeconds    int64  `json:"age_seconds"`
+	TTY           string `json:"tty"`
+	Worktree      string `json:"worktree"`
+	Cwd           string `json:"cwd"`
+	Cmdline       string `json:"cmdline"`
+	TrackedReason string `json:"tracked_reason"`
+	PossiblyStale bool   `json:"possibly_stale"`
+}
+
+// LiveTracked returns tracked rows whose (pid, start time) is present in the live
+// process list, marking each as possibly stale or not against the live instance.
+func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
+	rows, err := st.RecentProcesses(live.Now.Add(-7 * 24 * time.Hour).Unix())
+	if err != nil {
+		return nil, err
+	}
+	alive := map[[2]int64]procs.Process{}
+	for _, p := range live.Procs {
+		alive[[2]int64{int64(p.PID), p.StartedAt.Unix()}] = p
+	}
+	instStart := live.Instance.StartedAt.Unix()
+	var out []TrackedProcess
+	for _, r := range rows {
+		lp, ok := alive[[2]int64{int64(r.PID), r.StartedAt}]
+		if !ok {
+			continue
+		}
+		out = append(out, TrackedProcess{
+			PID:           r.PID,
+			Name:          r.Name,
+			StartedAt:     time.Unix(r.StartedAt, 0).Format(time.RFC3339),
+			AgeSeconds:    live.Now.Unix() - r.StartedAt,
+			TTY:           lp.TTY,
+			Worktree:      r.Worktree,
+			Cwd:           r.Cwd,
+			Cmdline:       r.Cmdline,
+			TrackedReason: r.Reason,
+			PossiblyStale: r.StartedAt < instStart,
+		})
+	}
+	return out, nil
+}
+
+// Group is a set of processes sharing a terminal and a git worktree, the unit Andy
+// acts on ("go to that tab, restart that dev server").
+type Group struct {
+	TTY       string           `json:"tty"`
+	Worktree  string           `json:"worktree"`
+	Processes []TrackedProcess `json:"processes"`
+}
+
+// GroupProcesses groups by (tty, worktree) in first-appearance order of the input,
+// which callers sort by start time.
+func GroupProcesses(list []TrackedProcess) []Group {
+	var out []Group
+	index := map[string]int{}
+	for _, p := range list {
+		key := p.TTY + "\x00" + p.Worktree
+		i, ok := index[key]
+		if !ok {
+			i = len(out)
+			index[key] = i
+			out = append(out, Group{TTY: p.TTY, Worktree: p.Worktree})
+		}
+		out[i].Processes = append(out[i].Processes, p)
+	}
+	return out
+}

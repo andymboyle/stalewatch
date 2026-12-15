@@ -1,0 +1,95 @@
+// history.go implements `fsw history`: fseventsd instances fsw has observed
+// (restart events), fseventsd pids seen in state records (restarts before fsw was
+// watching), an hourly memory series and the string-table series.
+package report
+
+import (
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/andymboyle/fsw/internal/format"
+	"github.com/andymboyle/fsw/internal/store"
+)
+
+// HistorySchema versions the --json shape.
+const HistorySchema = "fsw.history.v1"
+
+// HistoryReport is the `fsw history` result and its JSON shape.
+type HistoryReport struct {
+	Schema       string               `json:"schema"`
+	GeneratedAt  string               `json:"generated_at"`
+	WindowHours  int                  `json:"window_hours"`
+	Instances    []HistoryInstance    `json:"instances"`
+	LogPIDs      []store.LogDaemonPID `json:"state_record_daemon_pids"`
+	MemoryHourly []store.HourlyMemory `json:"memory_hourly"`
+	StringTable  []store.GlobalState  `json:"string_table_series"`
+}
+
+// HistoryInstance is one observed fseventsd process. IsRestart is false for the
+// first instance fsw ever saw (its cause is unknown).
+type HistoryInstance struct {
+	PID           int    `json:"pid"`
+	StartedAt     string `json:"started_at"`
+	FirstSeen     string `json:"first_seen"`
+	LastSeen      string `json:"last_seen"`
+	IsRestart     bool   `json:"is_restart"`
+	RestartSource string `json:"restart_source"`
+}
+
+// BuildHistory gathers the series for the last windowHours (state records use
+// the whole retained history since they are sparse).
+func BuildHistory(st *store.Store, live Live, windowHours int) (HistoryReport, error) {
+	r := HistoryReport{Schema: HistorySchema, GeneratedAt: live.Now.Format(time.RFC3339), WindowHours: windowHours,
+		Instances: []HistoryInstance{}, LogPIDs: []store.LogDaemonPID{}, MemoryHourly: []store.HourlyMemory{}, StringTable: []store.GlobalState{}}
+	instances, err := st.Instances()
+	if err != nil {
+		return r, err
+	}
+	for _, i := range instances {
+		r.Instances = append(r.Instances, HistoryInstance{PID: i.PID, StartedAt: time.Unix(i.StartedAt, 0).Format(time.RFC3339),
+			FirstSeen: time.Unix(i.FirstSeen, 0).Format(time.RFC3339), LastSeen: time.Unix(i.LastSeen, 0).Format(time.RFC3339),
+			IsRestart: i.RestartSource != "", RestartSource: i.RestartSource})
+	}
+	if pids, err := st.LogDaemonPIDs(); err != nil {
+		return r, err
+	} else if pids != nil {
+		r.LogPIDs = pids
+	}
+	since := live.Now.Add(-time.Duration(windowHours) * time.Hour)
+	if mem, err := st.MemoryByHour(since.Unix()); err != nil {
+		return r, err
+	} else if mem != nil {
+		r.MemoryHourly = mem
+	}
+	if gs, err := st.GlobalStatesSince(0); err != nil {
+		return r, err
+	} else if gs != nil {
+		r.StringTable = gs
+	}
+	return r, nil
+}
+
+// RenderHistory prints the three sections.
+func RenderHistory(w io.Writer, r HistoryReport) {
+	fmt.Fprintln(w, "fseventsd instances observed by fsw:")
+	for _, i := range r.Instances {
+		kind := "first seen (cause unknown)"
+		if i.IsRestart {
+			kind = "RESTART via " + i.RestartSource
+		}
+		fmt.Fprintf(w, "  pid %-7d started %s  seen %s .. %s  %s\n", i.PID, shortTime(i.StartedAt), shortTime(i.FirstSeen), shortTime(i.LastSeen), kind)
+	}
+	fmt.Fprintln(w, "\nfseventsd pids seen in state records (a pid change is a restart):")
+	for _, p := range r.LogPIDs {
+		fmt.Fprintf(w, "  pid %-7d %s .. %s  (%d records)\n", p.DaemonPID, format.LocalTime(p.FirstSeenMs/1000), format.LocalTime(p.LastSeenMs/1000), p.Records)
+	}
+	fmt.Fprintf(w, "\nstring_table_count (leak indicator):\n")
+	for _, g := range r.StringTable {
+		fmt.Fprintf(w, "  %s  pid %-7d string_table %10d  clients %4d\n", format.LocalTime(g.LoggedAtMs/1000), g.DaemonPID, g.StringTableCount, g.NumClients)
+	}
+	fmt.Fprintf(w, "\nmemory footprint, hourly peak, last %dh:\n", r.WindowHours)
+	for _, m := range r.MemoryHourly {
+		fmt.Fprintf(w, "  %s  %10s  (%d samples)\n", time.Unix(m.HourStart, 0).Format("2006-01-02 15:00"), format.HumanBytes(m.PeakFootprint), m.Samples)
+	}
+}

@@ -1,0 +1,424 @@
+// Package daemon is fsw's poll loop: the only writer to the database.
+//
+// Each poll (default every 30 s) runs these steps in order; a failing step is
+// logged and the remaining steps still run:
+//  1. instance  - pgrep/ps for fseventsd; a new (pid, start time) is a restart.
+//  2. memory    - `top` footprint sample (on its own slower interval).
+//  3. state log - `log show` for state records (slower interval; 7-day backfill on
+//     the first ever run; overlapping windows deduplicated by record timestamp).
+//  4. processes - one ps call; new matching processes get command line + cwd +
+//     git worktree.
+//  5. markers   - restart requests written by `fsw restart` label instances.
+//  6. alerts    - at most one notification per (fseventsd instance, kind).
+//  7. prune     - hourly retention cleanup.
+//
+// Timing state that must survive a daemon restart (last log query) lives in the
+// meta table; everything else is kept in the pollState struct passed explicitly.
+package daemon
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/andymboyle/fsw/internal/config"
+	"github.com/andymboyle/fsw/internal/format"
+	"github.com/andymboyle/fsw/internal/fseventsd"
+	"github.com/andymboyle/fsw/internal/procs"
+	"github.com/andymboyle/fsw/internal/store"
+)
+
+// Alert kinds stored in the alerts table.
+const (
+	AlertRestart     = "restart"
+	AlertMemory      = "memory_threshold"
+	AlertStringTable = "string_table_threshold"
+)
+
+// RestartMarker is one JSON line appended by `fsw restart` after it sees the new
+// fseventsd instance. The daemon uses it to label that instance.
+type RestartMarker struct {
+	RequestedAt  int64 `json:"requested_at_unix"`
+	OldPID       int   `json:"old_pid"`
+	NewPID       int   `json:"new_pid"`
+	NewStartedAt int64 `json:"new_started_at_unix"`
+}
+
+// Notifier shows a user notification. Real runs use Osascript; tests pass a fake.
+type Notifier func(title, body string) error
+
+// pollState carries in-memory timing between polls.
+type pollState struct {
+	lastMemoryAt time.Time
+	lastPruneAt  time.Time
+}
+
+// Run acquires the single-writer lock and polls until SIGINT/SIGTERM.
+func Run(cfg config.Config, paths config.Paths, logger *slog.Logger) error {
+	if err := os.MkdirAll(paths.DataDir, 0o755); err != nil {
+		return fmt.Errorf("create data dir: %w", err)
+	}
+	lock, err := os.OpenFile(paths.LockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return fmt.Errorf("open lock %s: %w", paths.LockPath, err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("another fsw daemon holds %s; only one writer may run", paths.LockPath)
+	}
+
+	st, err := store.OpenWriter(paths.DBPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	now := time.Now()
+	if err := st.SetMeta(store.MetaDaemonPID, strconv.Itoa(os.Getpid())); err != nil {
+		return err
+	}
+	if err := st.SetMeta(store.MetaDaemonStartedAt, strconv.FormatInt(now.Unix(), 10)); err != nil {
+		return err
+	}
+	logger.Info("daemon started", "pid", os.Getpid(), "db", paths.DBPath, "poll_interval_s", cfg.PollIntervalSeconds,
+		"memory_interval_s", cfg.MemorySampleIntervalSeconds, "log_query_interval_s", cfg.LogQueryIntervalSeconds)
+
+	notify := Notifier(Osascript)
+	if !cfg.NotificationsEnabled {
+		notify = func(title, body string) error { return nil }
+	}
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	ticker := time.NewTicker(time.Duration(cfg.PollIntervalSeconds) * time.Second)
+	defer ticker.Stop()
+
+	state := &pollState{}
+	pollOnce(st, cfg, paths, logger, notify, state, time.Now())
+	for {
+		select {
+		case sig := <-stop:
+			logger.Info("daemon stopping", "signal", sig.String())
+			return nil
+		case t := <-ticker.C:
+			pollOnce(st, cfg, paths, logger, notify, state, t)
+		}
+	}
+}
+
+// PollOnce runs one full poll. Exported for tests and for a future `fsw poll`.
+func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *slog.Logger, notify Notifier, state *pollState, now time.Time) {
+	begin := time.Now()
+
+	// 1. fseventsd instance.
+	live, err := fseventsd.CurrentInstance()
+	if err != nil {
+		logger.Error("instance check failed", "err", err.Error())
+		return
+	}
+	inst, isRestart, err := st.RecordInstance(live.PID, live.StartedAt.Unix(), now.Unix())
+	if err != nil {
+		logger.Error("record instance failed", "err", err.Error())
+		return
+	}
+	if isRestart {
+		logger.Warn("fseventsd restart detected", "new_pid", inst.PID, "started_at", live.StartedAt.Format(time.RFC3339))
+	}
+
+	// 2. memory.
+	var footprint int64 = -1
+	if state.lastMemoryAt.IsZero() || now.Sub(state.lastMemoryAt) >= time.Duration(cfg.MemorySampleIntervalSeconds)*time.Second {
+		footprint = sampleMemory(st, logger, inst, now)
+		state.lastMemoryAt = now
+	}
+
+	// 3. state log.
+	maxStringTable := queryStateLog(st, cfg, logger, inst, now)
+
+	// 4. processes.
+	tracked := scanProcesses(st, cfg, logger, now)
+
+	// 5. restart markers.
+	applyRestartMarkers(st, paths, logger)
+
+	// 6. alerts.
+	staleCount := 0
+	for _, p := range tracked {
+		if p.StartedAt < inst.StartedAt {
+			staleCount++
+		}
+	}
+	if isRestart {
+		raiseAlert(st, logger, notify, inst.ID, AlertRestart, now,
+			"fseventsd restarted",
+			fmt.Sprintf("New pid %d. %d tracked processes started earlier and may have deaf file watchers. Run: fsw stale", inst.PID, staleCount))
+	}
+	if footprint > cfg.MemoryAlertBytes {
+		raiseAlert(st, logger, notify, inst.ID, AlertMemory, now,
+			"fseventsd memory high",
+			fmt.Sprintf("Footprint %s (threshold %s). Consider: fsw restart", format.HumanBytes(footprint), format.HumanBytes(cfg.MemoryAlertBytes)))
+	}
+	if maxStringTable > cfg.StringTableAlertCount {
+		raiseAlert(st, logger, notify, inst.ID, AlertStringTable, now,
+			"fseventsd string table growing",
+			fmt.Sprintf("string_table_count %d (threshold %d): the leak is likely under way. Consider: fsw restart", maxStringTable, cfg.StringTableAlertCount))
+	}
+
+	// 7. prune.
+	if state.lastPruneAt.IsZero() || now.Sub(state.lastPruneAt) >= time.Hour {
+		cutoff := now.AddDate(0, 0, -cfg.RetentionDays)
+		if err := st.Prune(cutoff); err != nil {
+			logger.Error("prune failed", "err", err.Error())
+		}
+		state.lastPruneAt = now
+	}
+
+	elapsed := time.Since(begin)
+	_ = st.SetMeta(store.MetaLastPollAt, strconv.FormatInt(now.Unix(), 10))
+	_ = st.SetMeta(store.MetaLastPollMs, strconv.FormatInt(elapsed.Milliseconds(), 10))
+	logger.Debug("poll done", "duration_ms", elapsed.Milliseconds(), "tracked", len(tracked), "possibly_stale", staleCount)
+}
+
+// sampleMemory stores one top sample and returns the footprint (-1 on failure).
+func sampleMemory(st *store.Store, logger *slog.Logger, inst store.Instance, now time.Time) int64 {
+	m, err := fseventsd.SampleMemory(inst.PID)
+	if err != nil {
+		logger.Error("memory sample failed", "pid", inst.PID, "err", err.Error())
+		return -1
+	}
+	if err := st.InsertMemorySample(store.MemorySample{SampledAt: now.Unix(), InstanceID: inst.ID, FootprintBytes: m.FootprintBytes, CompressedBytes: m.CompressedBytes}); err != nil {
+		logger.Error("store memory sample failed", "err", err.Error())
+		return -1
+	}
+	_ = st.SetMeta(store.MetaLastMemoryAt, strconv.FormatInt(now.Unix(), 10))
+	return m.FootprintBytes
+}
+
+// queryStateLog runs `log show` when due and stores new records. It returns the
+// largest string_table_count among newly stored records from the current
+// instance, or -1 when there is none.
+func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst store.Instance, now time.Time) int64 {
+	lastStr, err := st.GetMeta(store.MetaLastLogQueryAt)
+	if err != nil {
+		logger.Error("read last log query time failed", "err", err.Error())
+		return -1
+	}
+	var start time.Time
+	if lastStr == "" {
+		start = now.AddDate(0, 0, -cfg.BackfillDays)
+	} else {
+		lastUnix, _ := strconv.ParseInt(lastStr, 10, 64)
+		last := time.Unix(lastUnix, 0)
+		if now.Sub(last) < time.Duration(cfg.LogQueryIntervalSeconds)*time.Second {
+			return -1
+		}
+		start = last.Add(-time.Duration(cfg.LogQueryOverlapSeconds) * time.Second)
+		if oldest := now.AddDate(0, 0, -cfg.BackfillDays); start.Before(oldest) {
+			start = oldest
+		}
+	}
+
+	begin := time.Now()
+	out, err := fseventsd.QueryStateLog(start)
+	elapsed := time.Since(begin)
+	if err != nil {
+		logger.Error("log query failed", "err", err.Error(), "duration_ms", elapsed.Milliseconds())
+		return -1
+	}
+	parsed := fseventsd.ParseStateLog(out)
+	for _, p := range parsed.Problems {
+		logger.Warn("unparsable state record", "problem", p)
+	}
+
+	var maxStringTable int64 = -1
+	newGlobals, newDumps := 0, 0
+	for _, g := range parsed.Globals {
+		inserted, err := st.InsertGlobalState(store.GlobalState{LoggedAtMs: g.LoggedAt.UnixMilli(), DaemonPID: g.DaemonPID, NumClients: g.NumClients, StringTableCount: g.StringTableCount, CurrEventID: g.CurrEventID})
+		if err != nil {
+			logger.Error("store global state failed", "err", err.Error())
+			continue
+		}
+		if inserted {
+			newGlobals++
+			if g.DaemonPID == inst.PID && g.StringTableCount > maxStringTable {
+				maxStringTable = g.StringTableCount
+			}
+		}
+	}
+	for _, d := range parsed.Dumps {
+		var rows []store.ClientRow
+		for _, c := range d.Clients {
+			rows = append(rows, store.ClientRow{PID: c.PID, Name: c.Name, UID: c.UID, Flags: c.Flags, Paths: c.Paths, ExclusionCount: c.ExclusionCount, NumEvents: c.NumEvents, MaxEvents: c.MaxEvents, AllocatedBytes: c.AllocatedBytes})
+		}
+		inserted, err := st.InsertClientDump(store.ClientDump{LoggedAtMs: d.LoggedAt.UnixMilli(), DaemonPID: d.DaemonPID}, rows)
+		if err != nil {
+			logger.Error("store client dump failed", "err", err.Error())
+			continue
+		}
+		if inserted {
+			newDumps++
+		}
+	}
+	_ = st.SetMeta(store.MetaLastLogQueryAt, strconv.FormatInt(now.Unix(), 10))
+	_ = st.SetMeta(store.MetaLastLogQueryMs, strconv.FormatInt(elapsed.Milliseconds(), 10))
+	logger.Info("log query done", "start", start.Format(time.RFC3339), "duration_ms", elapsed.Milliseconds(),
+		"globals_seen", len(parsed.Globals), "dumps_seen", len(parsed.Dumps), "globals_new", newGlobals, "dumps_new", newDumps)
+	return maxStringTable
+}
+
+// scanProcesses lists the user's processes, keeps the ones worth tracking, fetches
+// details for new ones, and stores the scan. Returns the tracked live processes.
+func scanProcesses(st *store.Store, cfg config.Config, logger *slog.Logger, now time.Time) []store.Process {
+	all, err := procs.ListUser(os.Getuid())
+	if err != nil {
+		logger.Error("process list failed", "err", err.Error())
+		return nil
+	}
+
+	// Pids named in the latest client dump, valid only for processes that already
+	// existed when the dump was logged (guards against pid reuse).
+	clientPids := map[int]bool{}
+	var dumpAt int64
+	if cfg.TrackClientStatePids {
+		dump, rows, err := st.LatestClientDump()
+		if err != nil {
+			logger.Error("read client dump failed", "err", err.Error())
+		}
+		if dump != nil {
+			dumpAt = dump.LoggedAtMs / 1000
+			for _, r := range rows {
+				clientPids[r.PID] = true
+			}
+		}
+	}
+
+	var candidates []procs.Process
+	reasons := map[int]string{}
+	selfPID := os.Getpid()
+	for _, p := range all {
+		if p.PID == selfPID {
+			continue
+		}
+		if procs.Matches(p.Name, cfg.TrackProcessNames) {
+			candidates = append(candidates, p)
+			reasons[p.PID] = "name"
+			continue
+		}
+		if clientPids[p.PID] && p.StartedAt.Unix() <= dumpAt {
+			candidates = append(candidates, p)
+			reasons[p.PID] = "client_state"
+		}
+	}
+
+	known, err := st.KnownProcessKeys(now.Add(-24 * time.Hour).Unix())
+	if err != nil {
+		logger.Error("read known processes failed", "err", err.Error())
+		return nil
+	}
+	var fresh []procs.Process
+	var seen [][2]int64
+	for _, p := range candidates {
+		k := [2]int64{int64(p.PID), p.StartedAt.Unix()}
+		if known[k] {
+			seen = append(seen, k)
+		} else {
+			fresh = append(fresh, p)
+		}
+	}
+
+	details, err := procs.Details(fresh, cfg.MaxCmdlineChars)
+	if err != nil {
+		logger.Error("process details failed", "err", err.Error())
+	}
+	worktreeCache := map[string]string{}
+	var newRows []store.Process
+	for _, p := range fresh {
+		d, ok := details[procs.Key{PID: p.PID, StartedAt: p.StartedAt.Unix()}]
+		if !ok {
+			continue // exited between the two ps calls
+		}
+		wt, cached := worktreeCache[d.Cwd]
+		if !cached {
+			wt = procs.WorktreeRoot(d.Cwd)
+			worktreeCache[d.Cwd] = wt
+		}
+		newRows = append(newRows, store.Process{PID: p.PID, StartedAt: p.StartedAt.Unix(), PPID: p.PPID, Name: p.Name, Exe: p.Exe,
+			Cmdline: d.Cmdline, Cwd: d.Cwd, Worktree: wt, TTY: p.TTY, Reason: reasons[p.PID]})
+	}
+	if err := st.SaveProcessScan(newRows, seen, now.Unix()); err != nil {
+		logger.Error("save process scan failed", "err", err.Error())
+		return nil
+	}
+	if len(newRows) > 0 {
+		logger.Info("new tracked processes", "count", len(newRows), "tracked_total", len(seen)+len(newRows))
+	}
+	_ = st.SetMeta(store.MetaLastProcScanSize, strconv.Itoa(len(seen)+len(newRows)))
+
+	var tracked []store.Process
+	for _, p := range candidates {
+		tracked = append(tracked, store.Process{PID: p.PID, StartedAt: p.StartedAt.Unix(), Name: p.Name})
+	}
+	return tracked
+}
+
+// applyRestartMarkers labels instances created by `fsw restart`. The marker file
+// is tiny and the update idempotent, so it is simply re-read every poll.
+func applyRestartMarkers(st *store.Store, paths config.Paths, logger *slog.Logger) {
+	f, err := os.Open(paths.RestartMarkerPath)
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		logger.Error("open restart markers failed", "err", err.Error())
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var m RestartMarker
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			logger.Warn("bad restart marker line", "err", err.Error())
+			continue
+		}
+		if err := st.MarkRestartSource(m.NewPID, m.NewStartedAt, "fsw restart"); err != nil {
+			logger.Error("apply restart marker failed", "err", err.Error())
+		}
+	}
+}
+
+// raiseAlert notifies once per (instance, kind).
+func raiseAlert(st *store.Store, logger *slog.Logger, notify Notifier, instanceID int64, kind string, now time.Time, title, body string) {
+	first, err := st.ClaimAlert(store.Alert{InstanceID: instanceID, Kind: kind, SentAt: now.Unix(), Detail: body})
+	if err != nil {
+		logger.Error("claim alert failed", "kind", kind, "err", err.Error())
+		return
+	}
+	if !first {
+		return
+	}
+	logger.Warn("alert", "kind", kind, "instance_id", instanceID, "detail", body)
+	if err := notify(title, body); err != nil {
+		logger.Error("notification failed", "kind", kind, "err", err.Error())
+	}
+}
+
+// Osascript shows a macOS notification. Title and body are passed as argv, never
+// interpolated into AppleScript source, so quotes in them are harmless.
+func Osascript(title, body string) error {
+	cmd := exec.Command("/usr/bin/osascript",
+		"-e", "on run argv",
+		"-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+		"-e", "end run",
+		"fsw: "+title, body)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("osascript: %w: %s", err, out)
+	}
+	return nil
+}

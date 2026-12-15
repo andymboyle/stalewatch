@@ -1,0 +1,228 @@
+// Command fsw is a registry and restart coordinator for macOS fseventsd.
+//
+// This file only dispatches subcommands to the internal packages:
+//
+//	daemon             internal/daemon   poll loop, the only database writer
+//	status/stale/      internal/report   read-only views (text or --json)
+//	clients/history
+//	restart            internal/restart  confirmed `sudo killall fseventsd` + checklist
+//	install/uninstall  internal/launchd  per-user LaunchAgent
+//
+// Exit codes: 0 ok, 1 possibly stale / alert (status only), 2 error.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/andymboyle/fsw/internal/config"
+	"github.com/andymboyle/fsw/internal/daemon"
+	"github.com/andymboyle/fsw/internal/launchd"
+	"github.com/andymboyle/fsw/internal/report"
+	"github.com/andymboyle/fsw/internal/restart"
+	"github.com/andymboyle/fsw/internal/store"
+)
+
+const usage = `fsw - fseventsd registry and restart coordinator
+
+Usage:
+  fsw status [--json] [--pid N]   fseventsd health; is pid N possibly affected? (exit 0 ok, 1 stale/alert, 2 error)
+  fsw stale [--json]              tracked processes that started before the current fseventsd
+  fsw clients [--json]            latest FSEvents client dump from the unified log
+  fsw history [--json] [--hours N]  restarts, memory and string-table series
+  fsw restart                     confirm, sudo killall fseventsd, print what to bounce
+  fsw daemon                      run the poll loop in the foreground (launchd runs this)
+  fsw install [--bin-dir D] [--link-dir D]    install and load the LaunchAgent
+  fsw uninstall [--bin-dir D] [--link-dir D]  unload and remove it (keeps data)
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	os.Exit(run(os.Args[1], os.Args[2:]))
+}
+
+// run executes one subcommand and returns the process exit code.
+func run(cmd string, args []string) int {
+	paths, err := config.DefaultPaths()
+	if err != nil {
+		return fail(err)
+	}
+	cfg, err := config.Load(paths.ConfigPath)
+	if err != nil {
+		return fail(err)
+	}
+
+	switch cmd {
+	case "daemon":
+		return runDaemon(cfg, paths)
+	case "status":
+		fs := flag.NewFlagSet("status", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "print JSON")
+		pid := fs.Int("pid", 0, "also judge whether this pid is possibly affected")
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
+		return runStatus(cfg, paths, *asJSON, *pid)
+	case "stale", "clients", "history":
+		fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "print JSON")
+		hours := fs.Int("hours", 48, "history window for the memory series")
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
+		return runView(cmd, paths, *asJSON, *hours)
+	case "restart":
+		err := restart.Run(cfg, paths, os.Stdin, os.Stdout)
+		if errors.Is(err, restart.ErrAborted) {
+			return 1
+		}
+		if err != nil {
+			return fail(err)
+		}
+		return 0
+	case "install", "uninstall":
+		home, _ := os.UserHomeDir()
+		fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+		binDir := fs.String("bin-dir", filepath.Join(home, ".local", "bin"), "directory for the installed binary")
+		linkDir := fs.String("link-dir", "/opt/homebrew/bin", "directory on PATH for a symlink to the binary ('' to skip)")
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
+		opts := launchd.Options{BinDir: *binDir, LinkDir: *linkDir}
+		if cmd == "install" {
+			err = launchd.Install(opts, paths, os.Stdout)
+		} else {
+			err = launchd.Uninstall(opts, os.Stdout)
+		}
+		if err != nil {
+			return fail(err)
+		}
+		return 0
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "fsw: unknown command %q\n\n%s", cmd, usage)
+		return 2
+	}
+}
+
+// runDaemon sets up the JSON log file (rotated once at 10 MiB on start) and runs
+// the poll loop.
+func runDaemon(cfg config.Config, paths config.Paths) int {
+	if err := os.MkdirAll(paths.LogDir, 0o755); err != nil {
+		return fail(err)
+	}
+	if info, err := os.Stat(paths.LogPath); err == nil && info.Size() > 10<<20 {
+		_ = os.Rename(paths.LogPath, paths.LogPath+".1")
+	}
+	f, err := os.OpenFile(paths.LogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fail(err)
+	}
+	defer f.Close()
+	logger := slog.New(slog.NewJSONHandler(f, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if err := daemon.Run(cfg, paths, logger); err != nil {
+		logger.Error("daemon exited with error", "err", err.Error())
+		return fail(err)
+	}
+	return 0
+}
+
+func runStatus(cfg config.Config, paths config.Paths, asJSON bool, pid int) int {
+	live, err := report.GatherLive()
+	if err != nil {
+		return failView("status", asJSON, err)
+	}
+	st, err := store.OpenReader(paths.DBPath)
+	if err != nil {
+		return failView("status", asJSON, err)
+	}
+	defer st.Close()
+	s, err := report.BuildStatus(st, cfg, live, pid)
+	if err != nil {
+		return failView("status", asJSON, err)
+	}
+	if asJSON {
+		printJSON(os.Stdout, s)
+	} else {
+		report.RenderStatus(os.Stdout, s)
+	}
+	return s.ExitCode
+}
+
+// runView handles the read-only list commands.
+func runView(cmd string, paths config.Paths, asJSON bool, hours int) int {
+	live, err := report.GatherLive()
+	if err != nil {
+		return failView(cmd, asJSON, err)
+	}
+	st, err := store.OpenReader(paths.DBPath)
+	if err != nil {
+		return failView(cmd, asJSON, err)
+	}
+	defer st.Close()
+	switch cmd {
+	case "stale":
+		r, err := report.BuildStale(st, live)
+		if err != nil {
+			return failView(cmd, asJSON, err)
+		}
+		if asJSON {
+			printJSON(os.Stdout, r)
+		} else {
+			report.RenderStale(os.Stdout, r)
+		}
+	case "clients":
+		r, err := report.BuildClients(st, live)
+		if err != nil {
+			return failView(cmd, asJSON, err)
+		}
+		if asJSON {
+			printJSON(os.Stdout, r)
+		} else {
+			report.RenderClients(os.Stdout, r)
+		}
+	case "history":
+		r, err := report.BuildHistory(st, live, hours)
+		if err != nil {
+			return failView(cmd, asJSON, err)
+		}
+		if asJSON {
+			printJSON(os.Stdout, r)
+		} else {
+			report.RenderHistory(os.Stdout, r)
+		}
+	}
+	return 0
+}
+
+// failView reports an error in the requested format and returns exit code 2. In
+// JSON mode agents get {"schema":"fsw.error.v1","command":...,"error":...}.
+func failView(cmd string, asJSON bool, err error) int {
+	if asJSON {
+		printJSON(os.Stdout, map[string]any{"schema": "fsw.error.v1", "command": cmd, "exit_code": 2, "error": err.Error()})
+		return 2
+	}
+	return fail(err)
+}
+
+func fail(err error) int {
+	fmt.Fprintf(os.Stderr, "fsw: %v\n", err)
+	return 2
+}
+
+func printJSON(w io.Writer, v any) {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
