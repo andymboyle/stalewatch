@@ -32,9 +32,11 @@ type Options struct {
 	LinkDir string // optional directory on PATH that gets a symlink to the copy; "" to skip
 }
 
-// plistTemplate: KeepAlive restarts the daemon if it exits; Background process
-// type plus Nice and LowPriorityIO keep it out of the way of interactive work;
-// ThrottleInterval stops a crash loop from spinning.
+// plistTemplate: KeepAlive restarts the daemon if it exits; Nice and LowPriorityIO
+// keep it out of the way of interactive work; ThrottleInterval stops a crash loop
+// from spinning. ProcessType is Standard on purpose: under Background, child
+// `log show` calls took 55-90 s of wall time and ~9 s of CPU instead of ~1.2 s and
+// ~1.1 s, because the background CPU clamp makes logd's reader spin.
 var plistTemplate = template.Must(template.New("plist").Parse(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -51,7 +53,7 @@ var plistTemplate = template.Must(template.New("plist").Parse(`<?xml version="1.
   <key>KeepAlive</key>
   <true/>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Standard</string>
   <key>Nice</key>
   <integer>10</integer>
   <key>LowPriorityIO</key>

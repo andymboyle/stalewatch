@@ -14,7 +14,7 @@ func TestRenderPlist(t *testing.T) {
 	}
 	s := string(data)
 	for _, want := range []string{"<string>dev.fsw.daemon</string>", "<string>/Users/user/.local/bin/fsw</string>", "<string>daemon</string>",
-		"<key>KeepAlive</key>", "<string>Background</string>", "/Users/user/Library/Logs/fsw/launchd.err.log"} {
+		"<key>KeepAlive</key>", "<string>Standard</string>", "/Users/user/Library/Logs/fsw/launchd.err.log"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("plist missing %q", want)
 		}
