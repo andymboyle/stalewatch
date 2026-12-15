@@ -1,0 +1,84 @@
+Timestamp               Ty Process[PID:TID]
+2026-12-09 14:02:40.372 Sd fseventsd[312:0] FSEvents Global State
+{
+    "curr_event_id" = 1516578555;
+    "num_clients" = 64;
+    "proc_name" = fseventsd;
+    "string_table_count" = 2030;
+}
+2026-12-13 13:17:47.780 Sd fseventsd[312:0] FSEvents Global State
+{
+    "curr_event_id" = 1980797585;
+    "num_clients" = 248;
+    "proc_name" = fseventsd;
+    "string_table_count" = 23476940;
+}
+2026-12-15 11:13:42.838 Sd fseventsd[4242:0] FSEvents Cl----
+2026-12-15 11:13:42.838 Sd fseventsd[4242:0] FSEvents Client State
+{
+    clients =     (
+                {
+            "allocated_bytes" = 3894843;
+            "client_flags" = 1312;
+            "client_name" = fseventsd;
+            "client_pid" = 4242;
+            "client_thread" = 11267;
+            "last_id" = 6161352;
+            "max_events" = 8192;
+            "num_events" = 29329;
+            "num_paths" = 1;
+            "path_table" =             (
+                "/"
+            );
+            "start_id" = 18446744073709551615;
+            "system_time" = "0.883866";
+            "update_interval" = 30000000;
+            "user_time" = "4.036224";
+        },
+                {
+            "client_flags" = 3332;
+            "client_index" = 1;
+            "client_name" = filecoordinationd;
+            "client_pid" = 703;
+            "client_thread" = 15107;
+            "max_events" = 460;
+            "num_paths" = 1;
+            "path_table" =             (
+                "/System/Volumes/Data/Users/user/Pictures/Photos Library.photoslibrary"
+            );
+            "start_id" = 18446744073709551615;
+        },
+                {
+            "allocated_bytes" = 554;
+            "client_flags" = 3072;
+            "client_gid" = 20;
+            "client_index" = 2;
+            "client_name" = node;
+            "client_pid" = 51234;
+            "client_uid" = 501;
+            "exclusion_paths" =             (
+                "/System/Volumes/Data/Users/user/Library/Caches/",
+                "/System/Volumes/Data/Users/user/project/node_modules/"
+            );
+            "max_events" = 460;
+            "num_events" = 5;
+            "num_paths" = 2;
+            "path_table" =             (
+                "/System/Volumes/Data/Users/user/project/src",
+                "/System/Volumes/Data/Users/user/project.feature-branch/src"
+            );
+            "pw_name" = user;
+            "start_id" = 2101349759;
+            "update_interval" = 100000;
+        }
+    );
+}
+2026-12-15 12:00:00.000 Sd fseventsd[4242:0] FSEvents Something Else
+{
+    "ignored" = 1;
+}
+2026-12-15 12:30:00.000 Sd fseventsd[4242:0] FSEvents Client State
+{
+    clients =     (
+                {
+            "client_pid" = 1;

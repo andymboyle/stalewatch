@@ -1,0 +1,2 @@
+51234 Mon Dec 14 09:05:01 2026 node /Users/user/project/node_modules/.bin/vite --port 5173
+51300 Tue Dec  1 08:00:00 2026 /Applications/Code Helper (Plugin) --type=utility

@@ -1,0 +1,5 @@
+    1     0 Tue Dec 15 10:59:37 2026 ??       /sbin/launchd
+51234   900 Mon Dec 14 09:05:01 2026 ttys004  node
+51300 51234 Tue Dec  1 08:00:00 2026 ttys004  /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)
+51400     1 Tue Dec 15 11:30:00 2026 ??       <defunct>
+garbage line
