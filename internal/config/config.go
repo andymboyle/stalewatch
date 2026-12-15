@@ -1,9 +1,9 @@
-// Package config holds fsw's declarative settings and the filesystem paths it uses.
+// Package config holds stalewatch's declarative settings and the filesystem paths it uses.
 //
 // Flow: every command calls DefaultPaths() to learn where the database, config and
-// logs live, then Load() to read ~/.config/fsw/config.json. Load writes the defaults
+// logs live, then Load() to read ~/.config/stalewatch/config.json. Load writes the defaults
 // to disk the first time so Andy (or an agent) can edit one JSON file to tune the
-// daemon. Nothing else in fsw hard-codes thresholds or intervals.
+// daemon. Nothing else in stalewatch hard-codes thresholds or intervals.
 package config
 
 import (
@@ -56,14 +56,14 @@ type Config struct {
 	TrackClientStatePids bool `json:"track_client_state_pids"`
 }
 
-// Paths are the fixed locations fsw reads and writes.
+// Paths are the fixed locations stalewatch reads and writes.
 type Paths struct {
-	DataDir           string // ~/Library/Application Support/fsw
-	DBPath            string // fsw.db inside DataDir
+	DataDir           string // ~/Library/Application Support/stalewatch
+	DBPath            string // stalewatch.db inside DataDir
 	LockPath          string // daemon single-instance lock inside DataDir
-	RestartMarkerPath string // JSON lines written by `fsw restart`, read by the daemon
-	ConfigPath        string // ~/.config/fsw/config.json
-	LogDir            string // ~/Library/Logs/fsw
+	RestartMarkerPath string // JSON lines written by `stalewatch restart`, read by the daemon
+	ConfigPath        string // ~/.config/stalewatch/config.json
+	LogDir            string // ~/Library/Logs/stalewatch
 	LogPath           string // structured JSON log of the daemon
 }
 
@@ -98,16 +98,16 @@ func DefaultPaths() (Paths, error) {
 	if err != nil {
 		return Paths{}, fmt.Errorf("resolve home directory: %w", err)
 	}
-	dataDir := filepath.Join(home, "Library", "Application Support", "fsw")
-	logDir := filepath.Join(home, "Library", "Logs", "fsw")
+	dataDir := filepath.Join(home, "Library", "Application Support", "stalewatch")
+	logDir := filepath.Join(home, "Library", "Logs", "stalewatch")
 	return Paths{
 		DataDir:           dataDir,
-		DBPath:            filepath.Join(dataDir, "fsw.db"),
+		DBPath:            filepath.Join(dataDir, "stalewatch.db"),
 		LockPath:          filepath.Join(dataDir, "daemon.lock"),
 		RestartMarkerPath: filepath.Join(dataDir, "restart-requests.jsonl"),
-		ConfigPath:        filepath.Join(home, ".config", "fsw", "config.json"),
+		ConfigPath:        filepath.Join(home, ".config", "stalewatch", "config.json"),
 		LogDir:            logDir,
-		LogPath:           filepath.Join(logDir, "fsw.log"),
+		LogPath:           filepath.Join(logDir, "stalewatch.log"),
 	}, nil
 }
 

@@ -1,4 +1,4 @@
-// clients.go implements `fsw clients`: the most recent "FSEvents Client State"
+// clients.go implements `stalewatch clients`: the most recent "FSEvents Client State"
 // record. fseventsd writes these on its own schedule (a handful per week) and they
 // cannot be requested without root, so the output is always a point-in-time record,
 // possibly from an earlier fseventsd instance.
@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/format"
-	"github.com/andymboyle/fsw/internal/store"
+	"github.com/andymboyle/stalewatch/internal/format"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // ClientsSchema versions the --json shape.
-const ClientsSchema = "fsw.clients.v1"
+const ClientsSchema = "stalewatch.clients.v1"
 
-// ClientsReport is the `fsw clients` result and its JSON shape. Dump is nil when no
+// ClientsReport is the `stalewatch clients` result and its JSON shape. Dump is nil when no
 // client record has been seen.
 type ClientsReport struct {
 	Schema              string            `json:"schema"`
@@ -40,7 +40,7 @@ func BuildClients(st *store.Store, live Live) (ClientsReport, error) {
 		return r, err
 	}
 	if dump == nil {
-		r.Note = "No FSEvents Client State record seen yet. fseventsd logs one only occasionally; fsw backfills 7 days on first start."
+		r.Note = "No FSEvents Client State record seen yet. fseventsd logs one only occasionally; stalewatch backfills 7 days on first start."
 		return r, nil
 	}
 	r.LoggedAt = time.UnixMilli(dump.LoggedAtMs).Format(time.RFC3339)

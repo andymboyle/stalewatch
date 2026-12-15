@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/config"
-	"github.com/andymboyle/fsw/internal/fseventsd"
-	"github.com/andymboyle/fsw/internal/procs"
-	"github.com/andymboyle/fsw/internal/store"
+	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/fseventsd"
+	"github.com/andymboyle/stalewatch/internal/procs"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // fixture builds a database and matching live snapshot:
@@ -26,7 +26,7 @@ import (
 //	              dump logged by pid 4242 at T+5m        -> re-registered, fine
 func fixture(t *testing.T) (*store.Store, Live) {
 	t.Helper()
-	st, err := store.OpenWriter(filepath.Join(t.TempDir(), "fsw.db"))
+	st, err := store.OpenWriter(filepath.Join(t.TempDir(), "stalewatch.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

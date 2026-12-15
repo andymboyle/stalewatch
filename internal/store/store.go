@@ -1,4 +1,4 @@
-// Package store owns the SQLite schema and every query fsw runs.
+// Package store owns the SQLite schema and every query stalewatch runs.
 //
 // Data flow: the daemon is the only writer (OpenWriter); every other command opens
 // the database read-only (OpenReader) and fails with ErrNoDatabase when the daemon
@@ -22,7 +22,7 @@ import (
 )
 
 // ErrNoDatabase means the daemon has not created the database yet.
-var ErrNoDatabase = errors.New("no fsw database yet (is the daemon installed? run `fsw install` or `fsw daemon`)")
+var ErrNoDatabase = errors.New("no stalewatch database yet (is the daemon installed? run `stalewatch install` or `stalewatch daemon`)")
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -30,8 +30,8 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 );
 -- One row per observed fseventsd process. A new row after the first is a restart.
--- restart_source: '' for the first instance fsw ever saw, 'observed' when the daemon
--- noticed a new pid, 'fsw restart' when a restart marker from the coordinator matches.
+-- restart_source: '' for the first instance stalewatch ever saw, 'observed' when the daemon
+-- noticed a new pid, 'stalewatch restart' when a restart marker from the coordinator matches.
 CREATE TABLE IF NOT EXISTS instances (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   pid            INTEGER NOT NULL,
@@ -227,7 +227,7 @@ func (s *Store) RecordInstance(pid int, startedAt, now int64) (Instance, bool, e
 	return Instance{ID: id, PID: pid, StartedAt: startedAt, FirstSeen: now, LastSeen: now, RestartSource: source}, prior > 0, nil
 }
 
-// MarkRestartSource labels an instance as caused by `fsw restart`. Idempotent.
+// MarkRestartSource labels an instance as caused by `stalewatch restart`. Idempotent.
 func (s *Store) MarkRestartSource(pid int, startedAt int64, source string) error {
 	_, err := s.DB.Exec(`UPDATE instances SET restart_source = ? WHERE pid = ? AND started_at = ? AND restart_source != ''`, source, pid, startedAt)
 	if err != nil {
@@ -487,7 +487,7 @@ WHERE d.daemon_pid = ? AND d.logged_at_ms >= ? GROUP BY r.client_pid`, daemonPID
 }
 
 // LogDaemonPIDs summarises which fseventsd pids appear in stored state records;
-// a change of pid between records is evidence of a restart fsw did not witness.
+// a change of pid between records is evidence of a restart stalewatch did not witness.
 type LogDaemonPID struct {
 	DaemonPID   int   `json:"daemon_pid"`
 	FirstSeenMs int64 `json:"first_record_unix_ms"`
@@ -652,7 +652,7 @@ func (s *Store) Prune(cutoff time.Time) error {
 	}{
 		{`DELETE FROM memory_samples WHERE sampled_at < ?`, c},
 		{`DELETE FROM global_states WHERE logged_at_ms < ?`, c * 1000},
-		// The newest client dump is always kept so `fsw clients` has something to show.
+		// The newest client dump is always kept so `stalewatch clients` has something to show.
 		{`DELETE FROM client_rows WHERE dump_id IN (SELECT id FROM client_dumps WHERE logged_at_ms < ? AND id != (SELECT MAX(id) FROM client_dumps))`, c * 1000},
 		{`DELETE FROM client_dumps WHERE logged_at_ms < ? AND id != (SELECT MAX(id) FROM client_dumps)`, c * 1000},
 		{`DELETE FROM processes WHERE last_seen < ?`, c},

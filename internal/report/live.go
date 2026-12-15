@@ -5,7 +5,7 @@
 // store, so tests feed them a temp database and a fabricated Live snapshot.
 //
 // The staleness rule lives here: a tracked process that started before the current
-// fseventsd instance is "possibly stale". It is only "possibly" because fsw cannot
+// fseventsd instance is "possibly stale". It is only "possibly" because stalewatch cannot
 // see inside another process; many apps (Finder, editors) re-register their
 // FSEvents streams after the daemon restarts, while others (dev servers,
 // tsserver, some CLIs) silently stop receiving events. The list over-reports by
@@ -18,9 +18,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/fseventsd"
-	"github.com/andymboyle/fsw/internal/procs"
-	"github.com/andymboyle/fsw/internal/store"
+	"github.com/andymboyle/stalewatch/internal/fseventsd"
+	"github.com/andymboyle/stalewatch/internal/procs"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // Live is what a reader observes directly at call time, independent of how fresh

@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/fseventsd"
+	"github.com/andymboyle/stalewatch/internal/fseventsd"
 )
 
 // Process is one row of the user's process table.

@@ -1,4 +1,4 @@
-module github.com/andymboyle/fsw
+module github.com/andymboyle/stalewatch
 
 go 1.27.4
 

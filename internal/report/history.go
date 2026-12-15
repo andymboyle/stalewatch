@@ -1,5 +1,5 @@
-// history.go implements `fsw history`: fseventsd instances fsw has observed
-// (restart events), fseventsd pids seen in state records (restarts before fsw was
+// history.go implements `stalewatch history`: fseventsd instances stalewatch has observed
+// (restart events), fseventsd pids seen in state records (restarts before stalewatch was
 // watching), an hourly memory series and the string-table series.
 package report
 
@@ -8,14 +8,14 @@ import (
 	"io"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/format"
-	"github.com/andymboyle/fsw/internal/store"
+	"github.com/andymboyle/stalewatch/internal/format"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // HistorySchema versions the --json shape.
-const HistorySchema = "fsw.history.v1"
+const HistorySchema = "stalewatch.history.v1"
 
-// HistoryReport is the `fsw history` result and its JSON shape.
+// HistoryReport is the `stalewatch history` result and its JSON shape.
 type HistoryReport struct {
 	Schema       string               `json:"schema"`
 	GeneratedAt  string               `json:"generated_at"`
@@ -27,7 +27,7 @@ type HistoryReport struct {
 }
 
 // HistoryInstance is one observed fseventsd process. IsRestart is false for the
-// first instance fsw ever saw (its cause is unknown).
+// first instance stalewatch ever saw (its cause is unknown).
 type HistoryInstance struct {
 	PID           int    `json:"pid"`
 	StartedAt     string `json:"started_at"`
@@ -72,7 +72,7 @@ func BuildHistory(st *store.Store, live Live, windowHours int) (HistoryReport, e
 
 // RenderHistory prints the three sections.
 func RenderHistory(w io.Writer, r HistoryReport) {
-	fmt.Fprintln(w, "fseventsd instances observed by fsw:")
+	fmt.Fprintln(w, "fseventsd instances observed by stalewatch:")
 	for _, i := range r.Instances {
 		kind := "first seen (cause unknown)"
 		if i.IsRestart {

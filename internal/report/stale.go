@@ -1,6 +1,6 @@
-// stale.go implements `fsw stale`: live tracked processes that started before the
+// stale.go implements `stalewatch stale`: live tracked processes that started before the
 // current fseventsd instance, grouped by terminal and git worktree so Andy can walk
-// tab by tab. "Possibly stale" (see live.go) is the strongest claim fsw can make.
+// tab by tab. "Possibly stale" (see live.go) is the strongest claim stalewatch can make.
 package report
 
 import (
@@ -8,17 +8,17 @@ import (
 	"io"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/format"
-	"github.com/andymboyle/fsw/internal/store"
+	"github.com/andymboyle/stalewatch/internal/format"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // StaleSchema versions the --json shape.
-const StaleSchema = "fsw.stale.v1"
+const StaleSchema = "stalewatch.stale.v1"
 
 // StaleHint is printed (and returned in JSON) with every stale list.
 const StaleHint = "These processes started before the current fseventsd instance; their file watchers may be silently deaf. Restart the ones that rely on file events (dev servers, tsserver, watchers, Claude Code sessions)."
 
-// StaleReport is the `fsw stale` result and its JSON shape.
+// StaleReport is the `stalewatch stale` result and its JSON shape.
 type StaleReport struct {
 	Schema             string  `json:"schema"`
 	GeneratedAt        string  `json:"generated_at"`
@@ -60,7 +60,7 @@ func RenderStale(w io.Writer, r StaleReport) {
 	RenderGroups(w, r.Groups)
 }
 
-// RenderGroups prints process groups; shared by `fsw stale` and `fsw restart`.
+// RenderGroups prints process groups; shared by `stalewatch stale` and `stalewatch restart`.
 func RenderGroups(w io.Writer, groups []Group) {
 	for _, g := range groups {
 		wt := g.Worktree

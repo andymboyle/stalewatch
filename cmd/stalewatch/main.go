@@ -1,4 +1,4 @@
-// Command fsw is a registry and restart coordinator for macOS fseventsd.
+// Command stalewatch is a registry and restart coordinator for macOS fseventsd.
 //
 // This file only dispatches subcommands to the internal packages:
 //
@@ -21,25 +21,25 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/andymboyle/fsw/internal/config"
-	"github.com/andymboyle/fsw/internal/daemon"
-	"github.com/andymboyle/fsw/internal/launchd"
-	"github.com/andymboyle/fsw/internal/report"
-	"github.com/andymboyle/fsw/internal/restart"
-	"github.com/andymboyle/fsw/internal/store"
+	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/daemon"
+	"github.com/andymboyle/stalewatch/internal/launchd"
+	"github.com/andymboyle/stalewatch/internal/report"
+	"github.com/andymboyle/stalewatch/internal/restart"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
-const usage = `fsw - fseventsd registry and restart coordinator
+const usage = `stalewatch - fseventsd registry and restart coordinator
 
 Usage:
-  fsw status [--json] [--pid N]   fseventsd health; is pid N possibly affected? (exit 0 ok, 1 stale/alert, 2 error)
-  fsw stale [--json]              tracked processes that started before the current fseventsd
-  fsw clients [--json]            latest FSEvents client dump from the unified log
-  fsw history [--json] [--hours N]  restarts, memory and string-table series
-  fsw restart                     confirm, sudo killall fseventsd, print what to bounce
-  fsw daemon                      run the poll loop in the foreground (launchd runs this)
-  fsw install [--bin-dir D] [--link-dir D]    install and load the LaunchAgent
-  fsw uninstall [--bin-dir D] [--link-dir D]  unload and remove it (keeps data)
+  stalewatch status [--json] [--pid N]   fseventsd health; is pid N possibly affected? (exit 0 ok, 1 stale/alert, 2 error)
+  stalewatch stale [--json]              tracked processes that started before the current fseventsd
+  stalewatch clients [--json]            latest FSEvents client dump from the unified log
+  stalewatch history [--json] [--hours N]  restarts, memory and string-table series
+  stalewatch restart                     confirm, sudo killall fseventsd, print what to bounce
+  stalewatch daemon                      run the poll loop in the foreground (launchd runs this)
+  stalewatch install [--bin-dir D] [--link-dir D]    install and load the LaunchAgent
+  stalewatch uninstall [--bin-dir D] [--link-dir D]  unload and remove it (keeps data)
 `
 
 func main() {
@@ -111,7 +111,7 @@ func run(cmd string, args []string) int {
 		fmt.Print(usage)
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "fsw: unknown command %q\n\n%s", cmd, usage)
+		fmt.Fprintf(os.Stderr, "stalewatch: unknown command %q\n\n%s", cmd, usage)
 		return 2
 	}
 }
@@ -207,17 +207,17 @@ func runView(cmd string, paths config.Paths, asJSON bool, hours int) int {
 }
 
 // failView reports an error in the requested format and returns exit code 2. In
-// JSON mode agents get {"schema":"fsw.error.v1","command":...,"error":...}.
+// JSON mode agents get {"schema":"stalewatch.error.v1","command":...,"error":...}.
 func failView(cmd string, asJSON bool, err error) int {
 	if asJSON {
-		printJSON(os.Stdout, map[string]any{"schema": "fsw.error.v1", "command": cmd, "exit_code": 2, "error": err.Error()})
+		printJSON(os.Stdout, map[string]any{"schema": "stalewatch.error.v1", "command": cmd, "exit_code": 2, "error": err.Error()})
 		return 2
 	}
 	return fail(err)
 }
 
 func fail(err error) int {
-	fmt.Fprintf(os.Stderr, "fsw: %v\n", err)
+	fmt.Fprintf(os.Stderr, "stalewatch: %v\n", err)
 	return 2
 }
 

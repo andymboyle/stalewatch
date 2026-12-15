@@ -132,7 +132,7 @@ func ParseLstart(s string) (time.Time, error) {
 var logHeader = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+\s+fseventsd\[(\d+):\d+\] (.*)$`)
 
 // ParseStateLog splits compact `log show` output into records and parses the two
-// kinds fsw understands. Other entries, the column header line and malformed
+// kinds stalewatch understands. Other entries, the column header line and malformed
 // headers are skipped silently; recognised records whose body fails to parse are
 // reported in Problems and skipped.
 func ParseStateLog(output string) StateLog {
@@ -240,7 +240,7 @@ func parseClientBody(body string) ([]Client, error) {
 }
 
 // dictInt reads an integer-valued key; a missing or non-numeric value yields def.
-// Values above int64 range (start_id is often 2^64-1) are not read by fsw.
+// Values above int64 range (start_id is often 2^64-1) are not read by stalewatch.
 func dictInt(d map[string]any, key string, def int64) int64 {
 	s, ok := d[key].(string)
 	if !ok {

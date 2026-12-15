@@ -1,4 +1,4 @@
-// Package daemon is fsw's poll loop: the only writer to the database.
+// Package daemon is stalewatch's poll loop: the only writer to the database.
 //
 // Each poll (default every 30 s) runs these steps in order; a failing step is
 // logged and the remaining steps still run:
@@ -8,7 +8,7 @@
 //     the first ever run; overlapping windows deduplicated by record timestamp).
 //  4. processes - one ps call; new matching processes get command line + cwd +
 //     git worktree.
-//  5. markers   - restart requests written by `fsw restart` label instances.
+//  5. markers   - restart requests written by `stalewatch restart` label instances.
 //  6. alerts    - at most one notification per (fseventsd instance, kind).
 //  7. prune     - hourly retention cleanup.
 //
@@ -28,11 +28,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/config"
-	"github.com/andymboyle/fsw/internal/format"
-	"github.com/andymboyle/fsw/internal/fseventsd"
-	"github.com/andymboyle/fsw/internal/procs"
-	"github.com/andymboyle/fsw/internal/store"
+	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/format"
+	"github.com/andymboyle/stalewatch/internal/fseventsd"
+	"github.com/andymboyle/stalewatch/internal/procs"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // Alert kinds stored in the alerts table.
@@ -42,7 +42,7 @@ const (
 	AlertStringTable = "string_table_threshold"
 )
 
-// RestartMarker is one JSON line appended by `fsw restart` after it sees the new
+// RestartMarker is one JSON line appended by `stalewatch restart` after it sees the new
 // fseventsd instance. The daemon uses it to label that instance.
 type RestartMarker struct {
 	RequestedAt  int64 `json:"requested_at_unix"`
@@ -71,7 +71,7 @@ func Run(cfg config.Config, paths config.Paths, logger *slog.Logger) error {
 	}
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("another fsw daemon holds %s; only one writer may run", paths.LockPath)
+		return fmt.Errorf("another stalewatch daemon holds %s; only one writer may run", paths.LockPath)
 	}
 
 	st, err := store.OpenWriter(paths.DBPath)
@@ -113,7 +113,7 @@ func Run(cfg config.Config, paths config.Paths, logger *slog.Logger) error {
 	}
 }
 
-// PollOnce runs one full poll. Exported for tests and for a future `fsw poll`.
+// PollOnce runs one full poll. Exported for tests and for a future `stalewatch poll`.
 func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *slog.Logger, notify Notifier, state *pollState, now time.Time) {
 	begin := time.Now()
 
@@ -158,17 +158,17 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 	if isRestart {
 		raiseAlert(st, logger, notify, inst.ID, AlertRestart, now,
 			"fseventsd restarted",
-			fmt.Sprintf("New pid %d. %d tracked processes started earlier and may have deaf file watchers. Run: fsw stale", inst.PID, staleCount))
+			fmt.Sprintf("New pid %d. %d tracked processes started earlier and may have deaf file watchers. Run: stalewatch stale", inst.PID, staleCount))
 	}
 	if footprint > cfg.MemoryAlertBytes {
 		raiseAlert(st, logger, notify, inst.ID, AlertMemory, now,
 			"fseventsd memory high",
-			fmt.Sprintf("Footprint %s (threshold %s). Consider: fsw restart", format.HumanBytes(footprint), format.HumanBytes(cfg.MemoryAlertBytes)))
+			fmt.Sprintf("Footprint %s (threshold %s). Consider: stalewatch restart", format.HumanBytes(footprint), format.HumanBytes(cfg.MemoryAlertBytes)))
 	}
 	if maxStringTable > cfg.StringTableAlertCount {
 		raiseAlert(st, logger, notify, inst.ID, AlertStringTable, now,
 			"fseventsd string table growing",
-			fmt.Sprintf("string_table_count %d (threshold %d): the leak is likely under way. Consider: fsw restart", maxStringTable, cfg.StringTableAlertCount))
+			fmt.Sprintf("string_table_count %d (threshold %d): the leak is likely under way. Consider: stalewatch restart", maxStringTable, cfg.StringTableAlertCount))
 	}
 
 	// 7. prune.
@@ -368,7 +368,7 @@ func scanProcesses(st *store.Store, cfg config.Config, logger *slog.Logger, now 
 	return tracked
 }
 
-// applyRestartMarkers labels instances created by `fsw restart`. The marker file
+// applyRestartMarkers labels instances created by `stalewatch restart`. The marker file
 // is tiny and the update idempotent, so it is simply re-read every poll.
 func applyRestartMarkers(st *store.Store, paths config.Paths, logger *slog.Logger) {
 	f, err := os.Open(paths.RestartMarkerPath)
@@ -387,7 +387,7 @@ func applyRestartMarkers(st *store.Store, paths config.Paths, logger *slog.Logge
 			logger.Warn("bad restart marker line", "err", err.Error())
 			continue
 		}
-		if err := st.MarkRestartSource(m.NewPID, m.NewStartedAt, "fsw restart"); err != nil {
+		if err := st.MarkRestartSource(m.NewPID, m.NewStartedAt, "stalewatch restart"); err != nil {
 			logger.Error("apply restart marker failed", "err", err.Error())
 		}
 	}
@@ -416,7 +416,7 @@ func Osascript(title, body string) error {
 		"-e", "on run argv",
 		"-e", "display notification (item 2 of argv) with title (item 1 of argv)",
 		"-e", "end run",
-		"fsw: "+title, body)
+		"stalewatch: "+title, body)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("osascript: %w: %s", err, out)
 	}

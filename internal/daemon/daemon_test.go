@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/store"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 func TestRaiseAlertNotifiesOncePerInstance(t *testing.T) {
-	st, err := store.OpenWriter(filepath.Join(t.TempDir(), "fsw.db"))
+	st, err := store.OpenWriter(filepath.Join(t.TempDir(), "stalewatch.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

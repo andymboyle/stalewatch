@@ -1,4 +1,4 @@
-/fsw
+/stalewatch
 /bin/
 *.db
 *.db-wal

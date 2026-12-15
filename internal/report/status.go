@@ -1,4 +1,4 @@
-// status.go implements `fsw status`: the one-shot answer to "did fseventsd
+// status.go implements `stalewatch status`: the one-shot answer to "did fseventsd
 // restart, is it leaking, and am I affected?". Exit codes are part of the
 // contract so agents and hooks can branch on them:
 //
@@ -17,16 +17,16 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/config"
-	"github.com/andymboyle/fsw/internal/format"
-	"github.com/andymboyle/fsw/internal/procs"
-	"github.com/andymboyle/fsw/internal/store"
+	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/format"
+	"github.com/andymboyle/stalewatch/internal/procs"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // StatusSchema versions the --json shape.
-const StatusSchema = "fsw.status.v1"
+const StatusSchema = "stalewatch.status.v1"
 
-// Status is the full `fsw status` result and its JSON shape.
+// Status is the full `stalewatch status` result and its JSON shape.
 type Status struct {
 	Schema             string         `json:"schema"`
 	GeneratedAt        string         `json:"generated_at"`
@@ -74,10 +74,10 @@ type StatusState struct {
 
 // StatusRestart describes the restart that created the live instance.
 type StatusRestart struct {
-	At            string `json:"at"`
-	PreviousPID   *int   `json:"previous_pid"`
-	ObservedByFsw bool   `json:"observed_by_fsw"`
-	Source        string `json:"source"` // observed | fsw restart | before_fsw
+	At                   string `json:"at"`
+	PreviousPID          *int   `json:"previous_pid"`
+	ObservedByStalewatch bool   `json:"observed_by_stalewatch"`
+	Source               string `json:"source"` // observed | stalewatch restart | before_stalewatch
 }
 
 // StatusAlerts reports thresholds and notifications already sent this instance.
@@ -162,11 +162,11 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 			DaemonPID: g.DaemonPID, FromCurrentInstance: g.DaemonPID == live.Instance.PID, NumClients: g.NumClients, StringTableCount: g.StringTableCount}
 	}
 
-	// Last restart: the live instance's start. Previous pid comes from fsw's own
+	// Last restart: the live instance's start. Previous pid comes from stalewatch's own
 	// instance history, else from pids seen in state records.
-	s.LastRestart = StatusRestart{At: s.Fseventsd.StartedAt, Source: "before_fsw"}
+	s.LastRestart = StatusRestart{At: s.Fseventsd.StartedAt, Source: "before_stalewatch"}
 	if current != nil && current.RestartSource != "" {
-		s.LastRestart.ObservedByFsw = true
+		s.LastRestart.ObservedByStalewatch = true
 		s.LastRestart.Source = current.RestartSource
 	}
 	for i := len(instances) - 1; i >= 0; i-- {
@@ -251,7 +251,7 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 	}
 	if !s.Daemon.Fresh {
 		alert = true
-		s.Reasons = append(s.Reasons, "fsw daemon data is stale or missing (is the LaunchAgent running? try `fsw install`)")
+		s.Reasons = append(s.Reasons, "stalewatch daemon data is stale or missing (is the LaunchAgent running? try `stalewatch install`)")
 	}
 	stale := false
 	if s.Caller != nil {
@@ -261,7 +261,7 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 		}
 	} else if s.PossiblyStaleCount > 0 {
 		stale = true
-		s.Reasons = append(s.Reasons, fmt.Sprintf("%d tracked processes started before the current fseventsd instance (see `fsw stale`)", s.PossiblyStaleCount))
+		s.Reasons = append(s.Reasons, fmt.Sprintf("%d tracked processes started before the current fseventsd instance (see `stalewatch stale`)", s.PossiblyStaleCount))
 	}
 	switch {
 	case stale:
@@ -379,7 +379,7 @@ func buildCaller(callerPID int, live Live, tracked []TrackedProcess) (CallerStat
 	c.PossiblyAffected = ancestorStale || staleDesc > 0
 	switch {
 	case c.Basis == "none":
-		c.Explanation = "not tracked and no tracked ancestor or descendant; fsw has no evidence it watches files"
+		c.Explanation = "not tracked and no tracked ancestor or descendant; stalewatch has no evidence it watches files"
 	case c.PossiblyAffected && ancestorStale:
 		a := c.NearestTrackedAncestor
 		c.Explanation = fmt.Sprintf("nearest tracked ancestor %s (pid %d) started before the current fseventsd instance", a.Name, a.PID)
@@ -434,7 +434,7 @@ func RenderStatus(w io.Writer, s Status) {
 	} else {
 		fmt.Fprintln(w, "daemon      has never polled")
 	}
-	fmt.Fprintf(w, "processes   %d tracked alive, %d possibly stale (started before fseventsd; run `fsw stale`)\n", s.TrackedLiveCount, s.PossiblyStaleCount)
+	fmt.Fprintf(w, "processes   %d tracked alive, %d possibly stale (started before fseventsd; run `stalewatch stale`)\n", s.TrackedLiveCount, s.PossiblyStaleCount)
 	if c := s.Caller; c != nil {
 		fmt.Fprintf(w, "pid %d      %s, started %s, tracked=%v, basis=%s, possibly affected=%v\n", c.PID, c.Name, shortTime(c.StartedAt), c.Tracked, c.Basis, c.PossiblyAffected)
 		fmt.Fprintf(w, "            %s\n", c.Explanation)

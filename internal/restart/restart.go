@@ -1,7 +1,7 @@
-// Package restart is the `fsw restart` coordinator: the one sanctioned way to
+// Package restart is the `stalewatch restart` coordinator: the one sanctioned way to
 // bounce fseventsd. It shows what will be affected, asks for confirmation, runs
 // `sudo killall fseventsd` with the terminal attached (sudo prompts Andy itself;
-// fsw never sees, stores or passes a password), waits for launchd to start a new
+// stalewatch never sees, stores or passes a password), waits for launchd to start a new
 // fseventsd, leaves a marker for the daemon, and prints what to bounce.
 //
 // It reads live process state directly rather than the database, so it works even
@@ -22,16 +22,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/config"
-	"github.com/andymboyle/fsw/internal/daemon"
-	"github.com/andymboyle/fsw/internal/format"
-	"github.com/andymboyle/fsw/internal/fseventsd"
-	"github.com/andymboyle/fsw/internal/procs"
-	"github.com/andymboyle/fsw/internal/report"
+	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/daemon"
+	"github.com/andymboyle/stalewatch/internal/format"
+	"github.com/andymboyle/stalewatch/internal/fseventsd"
+	"github.com/andymboyle/stalewatch/internal/procs"
+	"github.com/andymboyle/stalewatch/internal/report"
 )
 
 // ErrNotTerminal is returned when stdin is not a TTY; restarting needs a human.
-var ErrNotTerminal = errors.New("fsw restart must be run from an interactive terminal (stdin is not a TTY); it asks for confirmation and sudo prompts for a password")
+var ErrNotTerminal = errors.New("stalewatch restart must be run from an interactive terminal (stdin is not a TTY); it asks for confirmation and sudo prompts for a password")
 
 // ErrAborted is returned when the user does not answer y.
 var ErrAborted = errors.New("aborted: fseventsd was not restarted")
@@ -100,12 +100,12 @@ func Run(cfg config.Config, paths config.Paths, stdin *os.File, out io.Writer) e
 
 	fmt.Fprintf(out, "\nChecklist: bounce what relies on file events (grouped by terminal and worktree).\n%s\n", report.StaleHint)
 	report.RenderGroups(out, groups)
-	fmt.Fprintln(out, "\nRe-check any time with: fsw stale")
+	fmt.Fprintln(out, "\nRe-check any time with: stalewatch stale")
 	return nil
 }
 
 // affectedGroups lists the user's live processes matching the tracking patterns,
-// with command line and worktree, grouped like `fsw stale`. Every one of them
+// with command line and worktree, grouped like `stalewatch stale`. Every one of them
 // predates the new instance, so all are marked possibly stale.
 func affectedGroups(cfg config.Config) ([]report.Group, int, error) {
 	all, err := procs.ListUser(os.Getuid())

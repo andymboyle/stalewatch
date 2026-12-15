@@ -8,7 +8,7 @@ import (
 
 func openTemp(t *testing.T) (*Store, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "fsw.db")
+	path := filepath.Join(t.TempDir(), "stalewatch.db")
 	st, err := OpenWriter(path)
 	if err != nil {
 		t.Fatal(err)
@@ -36,17 +36,17 @@ func TestRestartDetection(t *testing.T) {
 	if err != nil || !restart || third.ID == second.ID {
 		t.Fatalf("pid reuse: %+v restart=%v err=%v", third, restart, err)
 	}
-	if err := st.MarkRestartSource(4242, 5000, "fsw restart"); err != nil {
+	if err := st.MarkRestartSource(4242, 5000, "stalewatch restart"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.MarkRestartSource(312, 1000, "fsw restart"); err != nil {
+	if err := st.MarkRestartSource(312, 1000, "stalewatch restart"); err != nil {
 		t.Fatal(err)
 	}
 	list, err := st.Instances()
 	if err != nil || len(list) != 3 {
 		t.Fatalf("instances: %v %v", list, err)
 	}
-	if list[0].RestartSource != "" || list[1].RestartSource != "fsw restart" {
+	if list[0].RestartSource != "" || list[1].RestartSource != "stalewatch restart" {
 		t.Errorf("restart sources: %q %q", list[0].RestartSource, list[1].RestartSource)
 	}
 }

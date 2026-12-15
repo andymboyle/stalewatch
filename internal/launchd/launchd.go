@@ -1,9 +1,9 @@
-// Package launchd installs fsw's daemon as a per-user LaunchAgent.
+// Package launchd installs stalewatch's daemon as a per-user LaunchAgent.
 //
-// Install copies the running binary to BinDir/fsw (the copy launchd runs, so
+// Install copies the running binary to BinDir/stalewatch (the copy launchd runs, so
 // rebuilding in the source tree never swaps the binary under the daemon),
 // optionally symlinks it into a directory on PATH, writes
-// ~/Library/LaunchAgents/dev.fsw.daemon.plist and loads it with
+// ~/Library/LaunchAgents/dev.stalewatch.daemon.plist and loads it with
 // `launchctl bootstrap gui/<uid>`. Uninstall reverses each step. Nothing here needs
 // root.
 package launchd
@@ -20,11 +20,11 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/andymboyle/fsw/internal/config"
+	"github.com/andymboyle/stalewatch/internal/config"
 )
 
 // Label is the launchd job label.
-const Label = "dev.fsw.daemon"
+const Label = "dev.stalewatch.daemon"
 
 // Options control where the binary goes.
 type Options struct {
@@ -68,7 +68,7 @@ var plistTemplate = template.Must(template.New("plist").Parse(`<?xml version="1.
 </plist>
 `))
 
-// PlistPath returns ~/Library/LaunchAgents/dev.fsw.daemon.plist.
+// PlistPath returns ~/Library/LaunchAgents/dev.stalewatch.daemon.plist.
 func PlistPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -98,14 +98,14 @@ func Install(opts Options, paths config.Paths, out io.Writer) error {
 	if err := os.MkdirAll(opts.BinDir, 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", opts.BinDir, err)
 	}
-	target := filepath.Join(opts.BinDir, "fsw")
+	target := filepath.Join(opts.BinDir, "stalewatch")
 	if err := copyBinary(self, target); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "installed binary  %s\n", target)
 
 	if opts.LinkDir != "" {
-		link := filepath.Join(opts.LinkDir, "fsw")
+		link := filepath.Join(opts.LinkDir, "stalewatch")
 		existing, err := os.Readlink(link)
 		switch {
 		case err == nil && existing == target:
@@ -174,9 +174,9 @@ func Uninstall(opts Options, out io.Writer) error {
 		return err
 	}
 	removeIfExists(plistPath, out)
-	target := filepath.Join(opts.BinDir, "fsw")
+	target := filepath.Join(opts.BinDir, "stalewatch")
 	if opts.LinkDir != "" {
-		link := filepath.Join(opts.LinkDir, "fsw")
+		link := filepath.Join(opts.LinkDir, "stalewatch")
 		if existing, err := os.Readlink(link); err == nil && existing == target {
 			removeIfExists(link, out)
 		}
