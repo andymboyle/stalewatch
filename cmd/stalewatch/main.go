@@ -9,8 +9,16 @@
 //	install/uninstall  internal/launchd  per-user LaunchAgent
 //	install-helper/    internal/helper   sudoers drop-in allowing only
 //	uninstall-helper                     `killall fseventsd` without a password
+//	hook               internal/hook       Claude Code SessionStart/UserPromptSubmit hook
+//	statusline         internal/statusline Claude Code status line
 //
-// Exit codes: 0 ok, 1 possibly stale / alert (status only), 2 error.
+// Exit codes: 0 ok, 1 possibly stale / alert (status only), 2 error. hook and
+// statusline always exit 0 (hook --explain exits 2 on error).
+//
+// hook and statusline find their Claude Code session by walking up the parent
+// process chain. STALEWATCH_SESSION_PID=<pid> overrides that walk with a given
+// pid; it exists for testing and debugging (for example to see what a session
+// started before the last fseventsd restart would be told).
 package main
 
 import (
@@ -23,13 +31,18 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
+	"time"
 
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/daemon"
 	"github.com/andymboyle/stalewatch/internal/helper"
+	"github.com/andymboyle/stalewatch/internal/hook"
 	"github.com/andymboyle/stalewatch/internal/launchd"
 	"github.com/andymboyle/stalewatch/internal/report"
 	"github.com/andymboyle/stalewatch/internal/restart"
+	"github.com/andymboyle/stalewatch/internal/session"
+	"github.com/andymboyle/stalewatch/internal/statusline"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
 
@@ -46,6 +59,12 @@ Usage:
   stalewatch uninstall [--bin-dir D] [--link-dir D]  unload and remove it (keeps data)
   stalewatch install-helper              install /etc/sudoers.d/stalewatch (only killall fseventsd, no password)
   stalewatch uninstall-helper            remove it
+  stalewatch hook [--explain]            Claude Code hook (SessionStart, UserPromptSubmit): JSON on stdin,
+                                         prints context only when something is new; --explain shows it now
+  stalewatch statusline                  Claude Code status line: one short line, e.g. "fsev 5.1MB ok"
+
+Environment:
+  STALEWATCH_SESSION_PID=<pid>           hook/statusline: treat pid as the Claude Code session (testing)
 `
 
 func main() {
@@ -61,6 +80,14 @@ func run(cmd string, args []string) int {
 	paths, err := config.DefaultPaths()
 	if err != nil {
 		return fail(err)
+	}
+	// hook and statusline must never fail loudly, so they are dispatched before
+	// the config is loaded and handle every error themselves.
+	switch cmd {
+	case "hook":
+		return runHook(paths, args)
+	case "statusline":
+		return runStatusline(paths)
 	}
 	cfg, err := config.Load(paths.ConfigPath)
 	if err != nil {
@@ -144,6 +171,60 @@ func run(cmd string, args []string) int {
 		fmt.Fprintf(os.Stderr, "stalewatch: unknown command %q\n\n%s", cmd, usage)
 		return 2
 	}
+}
+
+// claudeDeadline is the hard limit for hook and statusline; past it they give up
+// silently (hook) or print "fsev ?" (statusline).
+const claudeDeadline = 500 * time.Millisecond
+
+// sessionPIDOverride reads STALEWATCH_SESSION_PID; 0 when unset or invalid.
+func sessionPIDOverride() int {
+	pid, err := strconv.Atoi(os.Getenv("STALEWATCH_SESSION_PID"))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+// runHook builds the hook's environment from the real system. Hook output and
+// state live beside the daemon's files; the hook never writes the database.
+func runHook(paths config.Paths, args []string) int {
+	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	explain := fs.Bool("explain", false, "print what the hook would say now for this shell's session, ignoring once-only state")
+	if err := fs.Parse(args); err != nil {
+		session.AppendLog(filepath.Join(paths.LogDir, "hook.log"), map[string]any{"command": "hook", "error": "bad flags: " + err.Error()})
+		return 0
+	}
+	env := hook.Env{
+		Paths:       paths,
+		StateDir:    filepath.Join(paths.DataDir, "hook-state"),
+		LogPath:     filepath.Join(paths.LogDir, "hook.log"),
+		Now:         time.Now,
+		ParentPID:   os.Getppid(),
+		SessionPID:  sessionPIDOverride(),
+		LoadTable:   session.LoadProcTable,
+		Deadline:    claudeDeadline,
+		PruneStates: true,
+	}
+	if *explain {
+		return hook.Explain(os.Stdout, env)
+	}
+	return hook.Run(os.Stdin, os.Stdout, env)
+}
+
+func runStatusline(paths config.Paths) int {
+	env := statusline.Env{
+		Paths:      paths,
+		LogPath:    filepath.Join(paths.LogDir, "statusline.log"),
+		Now:        time.Now,
+		ParentPID:  os.Getppid(),
+		SessionPID: sessionPIDOverride(),
+		LoadTable:  session.LoadProcTable,
+		Deadline:   claudeDeadline,
+		Color:      os.Getenv("NO_COLOR") == "",
+	}
+	return statusline.Run(os.Stdin, os.Stdout, env)
 }
 
 // runDaemon sets up the JSON log file (rotated once at 10 MiB on start) and runs
