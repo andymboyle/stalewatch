@@ -1,0 +1,538 @@
+{
+  "schema": "stalewatch.compat.v1",
+  "generated_at": "2026-12-15T23:44:43Z",
+  "machine": {
+    "macos_version": "14.6",
+    "macos_build": "23G80",
+    "darwin": "23.6.0",
+    "arch": "arm64",
+    "hardware_model": "Mac15,10",
+    "cpu": "Apple M3 Max"
+  },
+  "run": {
+    "delays_s": [
+      5,
+      30,
+      90
+    ],
+    "timeout_s": 10,
+    "js_installer": "bun",
+    "restart_method": "sudo killall fseventsd",
+    "fseventsd_pid_before": 70658,
+    "fseventsd_pid_after": 80936
+  },
+  "watchers": [
+    {
+      "id": "node-fs-watch-recursive",
+      "runtime": "node",
+      "library": "fs.watch recursive",
+      "mechanism": "FSEvents via libuv (CFRunLoop thread)",
+      "versions": {
+        "node": "v24.3.0"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 8
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "node-fs-watch-flat",
+      "runtime": "node",
+      "library": "fs.watch (non-recursive)",
+      "mechanism": "FSEvents via libuv (libuv uses FSEvents for every directory watch)",
+      "versions": {
+        "node": "v24.3.0"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 9
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "node-fs-watchfile",
+      "runtime": "node",
+      "library": "fs.watchFile",
+      "mechanism": "stat polling (control)",
+      "versions": {
+        "node": "v24.3.0"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 9
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": true,
+          "latency_ms": 246
+        },
+        {
+          "delay_s": 30,
+          "heard": true,
+          "latency_ms": 309
+        },
+        {
+          "delay_s": 90,
+          "heard": true,
+          "latency_ms": 438
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "node-chokidar",
+      "runtime": "node",
+      "library": "chokidar (current)",
+      "mechanism": "node fs.watch per directory",
+      "versions": {
+        "node": "v24.3.0",
+        "chokidar": "6.0.1"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 10
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "node-chokidar3",
+      "runtime": "node",
+      "library": "chokidar v3",
+      "mechanism": "fsevents native module",
+      "versions": {
+        "node": "v24.3.0",
+        "chokidar3": "3.6.0",
+        "fsevents": "2.3.3"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 116
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "node-parcel-watcher",
+      "runtime": "node",
+      "library": "@parcel/watcher",
+      "mechanism": "FSEvents (own C++ backend)",
+      "versions": {
+        "node": "v24.3.0",
+        "@parcel/watcher": "2.6.0"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 11
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "node-vite",
+      "runtime": "node",
+      "library": "vite dev server",
+      "mechanism": "vite's bundled watcher",
+      "versions": {
+        "node": "v24.3.0",
+        "vite": "8.4.4"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 117
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "node-tsc5-watch",
+      "runtime": "node",
+      "library": "tsc --watch (TypeScript 5)",
+      "mechanism": "TypeScript's node watch host",
+      "versions": {
+        "node": "v24.3.0",
+        "typescript5": "5.9.3"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 278
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "tsc7-watch",
+      "runtime": "go (tsgo)",
+      "library": "tsc --watch (TypeScript 7)",
+      "mechanism": "TypeScript 7 native watcher",
+      "versions": {
+        "node": "v24.3.0",
+        "typescript": "7.0.2"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 173
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": true,
+          "latency_ms": 129
+        },
+        {
+          "delay_s": 30,
+          "heard": true,
+          "latency_ms": 139
+        },
+        {
+          "delay_s": 90,
+          "heard": true,
+          "latency_ms": 151
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "bun-fs-watch-recursive",
+      "runtime": "bun",
+      "library": "fs.watch recursive",
+      "mechanism": "FSEvents via Bun's watcher",
+      "versions": {
+        "bun": "1.4.4"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 12
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "bun-fs-watch-flat",
+      "runtime": "bun",
+      "library": "fs.watch (non-recursive)",
+      "mechanism": "Bun's watcher, directory (non-recursive)",
+      "versions": {
+        "bun": "1.4.4"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 12
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "deno-watchfs",
+      "runtime": "deno",
+      "library": "Deno.watchFs",
+      "mechanism": "notify crate (FSEvents)",
+      "status": "skipped",
+      "skip_reason": "deno not installed"
+    },
+    {
+      "id": "python-watchdog",
+      "runtime": "python",
+      "library": "watchdog",
+      "mechanism": "FSEvents (watchdog C extension)",
+      "versions": {
+        "python+watchdog": "3.14.3 7.1.1"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 13
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "go-fsnotify",
+      "runtime": "go",
+      "library": "fsnotify",
+      "mechanism": "kqueue (control)",
+      "versions": {
+        "go": "go1.27.4",
+        "fsnotify": "v1.10.1"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 13
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": true,
+          "latency_ms": 15
+        },
+        {
+          "delay_s": 30,
+          "heard": true,
+          "latency_ms": 27
+        },
+        {
+          "delay_s": 90,
+          "heard": true,
+          "latency_ms": 30
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "native-fsevents-dispatch",
+      "runtime": "native",
+      "library": "CoreServices FSEvents",
+      "mechanism": "FSEvents, dispatch queue, main thread in dispatch_main",
+      "versions": {
+        "cc": "Apple clang version 16.0.0 (clang-1600.0.26.6)"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 14
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": true,
+          "latency_ms": 15
+        },
+        {
+          "delay_s": 30,
+          "heard": true,
+          "latency_ms": 27
+        },
+        {
+          "delay_s": 90,
+          "heard": true,
+          "latency_ms": 94
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "native-fsevents-runloop",
+      "runtime": "native",
+      "library": "CoreServices FSEvents",
+      "mechanism": "FSEvents, CFRunLoop on the main thread",
+      "versions": {
+        "cc": "Apple clang version 16.0.0 (clang-1600.0.26.6)"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 14
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": true,
+          "latency_ms": 15
+        },
+        {
+          "delay_s": 30,
+          "heard": true,
+          "latency_ms": 86
+        },
+        {
+          "delay_s": 90,
+          "heard": true,
+          "latency_ms": 95
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "fswatch",
+      "runtime": "native",
+      "library": "fswatch",
+      "mechanism": "fswatch default monitor (FSEvents)",
+      "status": "skipped",
+      "skip_reason": "fswatch not installed"
+    },
+    {
+      "id": "watchman",
+      "runtime": "native",
+      "library": "watchman",
+      "mechanism": "watchman daemon (FSEvents)",
+      "status": "skipped",
+      "skip_reason": "watchman not installed"
+    }
+  ]
+}

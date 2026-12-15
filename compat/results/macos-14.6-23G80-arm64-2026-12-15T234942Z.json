@@ -1,0 +1,251 @@
+{
+  "schema": "stalewatch.compat.v1",
+  "generated_at": "2026-12-15T23:49:42Z",
+  "machine": {
+    "macos_version": "14.6",
+    "macos_build": "23G80",
+    "darwin": "23.6.0",
+    "arch": "arm64",
+    "hardware_model": "Mac15,10",
+    "cpu": "Apple M3 Max"
+  },
+  "run": {
+    "delays_s": [
+      5,
+      30,
+      90
+    ],
+    "timeout_s": 10,
+    "js_installer": "bun",
+    "restart_method": "sudo killall fseventsd",
+    "fseventsd_pid_before": 26943,
+    "fseventsd_pid_after": 65672
+  },
+  "watchers": [
+    {
+      "id": "node-fs-watch-recursive",
+      "runtime": "node",
+      "library": "fs.watch recursive",
+      "mechanism": "FSEvents via libuv (CFRunLoop thread)",
+      "versions": {
+        "node": "v24.3.0"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 1
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "bun-fs-watch-recursive",
+      "runtime": "bun",
+      "library": "fs.watch recursive",
+      "mechanism": "FSEvents via Bun's watcher",
+      "versions": {
+        "bun": "1.4.4"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 2
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "go-fsnotify",
+      "runtime": "go",
+      "library": "fsnotify",
+      "mechanism": "kqueue (control)",
+      "versions": {
+        "go": "go1.27.4",
+        "fsnotify": "v1.10.1"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 2
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": true,
+          "latency_ms": 3
+        },
+        {
+          "delay_s": 30,
+          "heard": true,
+          "latency_ms": 5
+        },
+        {
+          "delay_s": 90,
+          "heard": true,
+          "latency_ms": 17
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "native-fsevents-dispatch",
+      "runtime": "native",
+      "library": "CoreServices FSEvents",
+      "mechanism": "FSEvents, dispatch queue, main thread in dispatch_main",
+      "versions": {
+        "cc": "Apple clang version 16.0.0 (clang-1600.0.26.6)"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 62
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": true,
+          "latency_ms": 3
+        },
+        {
+          "delay_s": 30,
+          "heard": true,
+          "latency_ms": 64
+        },
+        {
+          "delay_s": 90,
+          "heard": true,
+          "latency_ms": 17
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "native-fsevents-dispatch-nomain",
+      "runtime": "native",
+      "library": "CoreServices FSEvents",
+      "mechanism": "FSEvents, dispatch queue, main thread asleep (as stalewatch's probe)",
+      "versions": {
+        "cc": "Apple clang version 16.0.0 (clang-1600.0.26.6)"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 62
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": true,
+          "latency_ms": 3
+        },
+        {
+          "delay_s": 30,
+          "heard": true,
+          "latency_ms": 65
+        },
+        {
+          "delay_s": 90,
+          "heard": true,
+          "latency_ms": 18
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "native-fsevents-runloop",
+      "runtime": "native",
+      "library": "CoreServices FSEvents",
+      "mechanism": "FSEvents, CFRunLoop on the main thread",
+      "versions": {
+        "cc": "Apple clang version 16.0.0 (clang-1600.0.26.6)"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 62
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": true,
+          "latency_ms": 63
+        },
+        {
+          "delay_s": 30,
+          "heard": true,
+          "latency_ms": 65
+        },
+        {
+          "delay_s": 90,
+          "heard": true,
+          "latency_ms": 83
+        }
+      ],
+      "alive_at_end": true
+    },
+    {
+      "id": "native-fsevents-runloop-thread",
+      "runtime": "native",
+      "library": "CoreServices FSEvents",
+      "mechanism": "FSEvents, CFRunLoop on a second thread, main asleep (libuv shape)",
+      "versions": {
+        "cc": "Apple clang version 16.0.0 (clang-1600.0.26.6)"
+      },
+      "before": {
+        "heard": true,
+        "latency_ms": 62
+      },
+      "status": "tested",
+      "after": [
+        {
+          "delay_s": 5,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 30,
+          "heard": false,
+          "latency_ms": null
+        },
+        {
+          "delay_s": 90,
+          "heard": false,
+          "latency_ms": null
+        }
+      ],
+      "alive_at_end": true
+    }
+  ]
+}

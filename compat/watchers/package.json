@@ -1,0 +1,14 @@
+{
+  "name": "stalewatch-compat-watchers",
+  "private": true,
+  "type": "module",
+  "description": "JS watcher libraries the compatibility harness exercises. run.py copies this file into its temporary work directory and installs there; nothing is installed into the repo or globally.",
+  "dependencies": {
+    "@parcel/watcher": "2.6.0",
+    "chokidar": "6.0.1",
+    "chokidar3": "npm:chokidar@3.6.0",
+    "typescript": "7.0.2",
+    "typescript5": "npm:typescript@5.9.3",
+    "vite": "8.4.4"
+  }
+}
