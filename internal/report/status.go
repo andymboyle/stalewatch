@@ -318,6 +318,8 @@ func buildCaller(callerPID int, live Live, tracked []TrackedProcess) (CallerStat
 		c.PossiblyAffected = t.PossiblyStale
 		if c.PossiblyAffected {
 			c.Explanation = fmt.Sprintf("%s (pid %d) started before fseventsd pid %d and may hold a deaf FSEvents stream", t.Name, t.PID, live.Instance.PID)
+		} else if t.Reregistered {
+			c.Explanation = fmt.Sprintf("%s (pid %d) started before fseventsd pid %d but a client-state record shows it registered with the current instance", t.Name, t.PID, live.Instance.PID)
 		} else {
 			c.Explanation = fmt.Sprintf("%s (pid %d) started after the current fseventsd instance", t.Name, t.PID)
 		}
@@ -402,7 +404,7 @@ func RenderStatus(w io.Writer, s Status) {
 	if s.Memory != nil {
 		fmt.Fprintf(w, "memory      %s footprint (%s compressed), sampled %s ago\n", format.HumanBytes(s.Memory.FootprintBytes), format.HumanBytes(s.Memory.CompressedBytes),
 			format.HumanDuration(time.Duration(s.Memory.AgeSeconds)*time.Second))
-		fmt.Fprintf(w, "growth      %s/h over last hour, %s/h over last day\n", growthText(s.Memory.GrowthBytesPerHourLast1), growthText(s.Memory.GrowthBytesPerHourLast24))
+		fmt.Fprintf(w, "growth      %s over last hour, %s over last day\n", growthText(s.Memory.GrowthBytesPerHourLast1), growthText(s.Memory.GrowthBytesPerHourLast24))
 	} else {
 		fmt.Fprintln(w, "memory      no sample for this instance yet")
 	}
@@ -451,7 +453,7 @@ func growthText(v *int64) string {
 	if *v < 0 {
 		sign = ""
 	}
-	return sign + format.HumanBytes(*v)
+	return sign + format.HumanBytes(*v) + "/h"
 }
 
 // shortTime reformats an RFC3339 string as local "2006-01-02 15:04:05".

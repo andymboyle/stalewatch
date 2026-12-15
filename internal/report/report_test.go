@@ -22,6 +22,8 @@ import (
 //	pid 200 claude ttys002, tracked, started T+10m    -> fine
 //	pid 201 zsh   ttys002, untracked child of 200     (started T+11m)
 //	pid 300 vite  tracked in db but no longer running -> ignored
+//	pid 400 Finder ??, tracked via client state, started T-5d, listed in a client
+//	              dump logged by pid 4242 at T+5m        -> re-registered, fine
 func fixture(t *testing.T) (*store.Store, Live) {
 	t.Helper()
 	st, err := store.OpenWriter(filepath.Join(t.TempDir(), "fsw.db"))
@@ -55,6 +57,10 @@ func fixture(t *testing.T) (*store.Store, Live) {
 		{PID: 101, StartedAt: T.Add(-time.Hour).Unix(), PPID: 100, Name: "node", Cmdline: "node server.js", Worktree: "/w/project", TTY: "ttys001", Reason: "name"},
 		{PID: 200, StartedAt: T.Add(10 * time.Minute).Unix(), PPID: 1, Name: "claude", Cmdline: "claude", Worktree: "/w/other", TTY: "ttys002", Reason: "name"},
 		{PID: 300, StartedAt: T.Add(-3 * time.Hour).Unix(), PPID: 1, Name: "vite", Cmdline: "vite", TTY: "ttys003", Reason: "name"},
+		{PID: 400, StartedAt: T.Add(-120 * time.Hour).Unix(), PPID: 1, Name: "Finder", TTY: "??", Reason: "client_state"},
+	}
+	if _, err := st.InsertClientDump(store.ClientDump{LoggedAtMs: T.Add(5 * time.Minute).UnixMilli(), DaemonPID: 4242}, []store.ClientRow{{PID: 400, Name: "Finder"}}); err != nil {
+		t.Fatal(err)
 	}
 	if err := st.SaveProcessScan(rows, nil, now.Unix()); err != nil {
 		t.Fatal(err)
@@ -67,6 +73,7 @@ func fixture(t *testing.T) (*store.Store, Live) {
 			{PID: 101, PPID: 100, StartedAt: T.Add(-time.Hour), TTY: "ttys001", Name: "node"},
 			{PID: 200, PPID: 1, StartedAt: T.Add(10 * time.Minute), TTY: "ttys002", Name: "claude"},
 			{PID: 201, PPID: 200, StartedAt: T.Add(11 * time.Minute), TTY: "ttys002", Name: "zsh"},
+			{PID: 400, PPID: 1, StartedAt: T.Add(-120 * time.Hour), TTY: "??", Name: "Finder"},
 		},
 	}
 	return st, live
@@ -114,7 +121,7 @@ func TestStatusJSONShape(t *testing.T) {
 	if m["schema"] != StatusSchema || m["exit_code"].(float64) != 1 || m["verdict"] != "possibly_stale" {
 		t.Errorf("schema/exit/verdict = %v %v %v", m["schema"], m["exit_code"], m["verdict"])
 	}
-	if s.PossiblyStaleCount != 1 || s.TrackedLiveCount != 2 {
+	if s.PossiblyStaleCount != 1 || s.TrackedLiveCount != 3 {
 		t.Errorf("counts stale=%d live=%d", s.PossiblyStaleCount, s.TrackedLiveCount)
 	}
 	if !s.Alerts.MemoryOverThreshold || s.Alerts.StringTableOverThreshold {

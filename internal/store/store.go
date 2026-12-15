@@ -465,6 +465,27 @@ func (s *Store) LatestClientDump() (*ClientDump, []ClientRow, error) {
 	return &d, out, rows.Err()
 }
 
+// ClientPIDsLoggedBy returns, for every client pid named in a client dump logged
+// by fseventsd pid daemonPID at or after sinceMs, the latest such log time (ms).
+func (s *Store) ClientPIDsLoggedBy(daemonPID int, sinceMs int64) (map[int]int64, error) {
+	rows, err := s.DB.Query(`SELECT r.client_pid, MAX(d.logged_at_ms) FROM client_rows r JOIN client_dumps d ON d.id = r.dump_id
+WHERE d.daemon_pid = ? AND d.logged_at_ms >= ? GROUP BY r.client_pid`, daemonPID, sinceMs)
+	if err != nil {
+		return nil, fmt.Errorf("client pids logged by %d: %w", daemonPID, err)
+	}
+	defer rows.Close()
+	out := map[int]int64{}
+	for rows.Next() {
+		var pid int
+		var ms int64
+		if err := rows.Scan(&pid, &ms); err != nil {
+			return nil, fmt.Errorf("scan client pid: %w", err)
+		}
+		out[pid] = ms
+	}
+	return out, rows.Err()
+}
+
 // LogDaemonPIDs summarises which fseventsd pids appear in stored state records;
 // a change of pid between records is evidence of a restart fsw did not witness.
 type LogDaemonPID struct {

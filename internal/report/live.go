@@ -9,7 +9,9 @@
 // see inside another process; many apps (Finder, editors) re-register their
 // FSEvents streams after the daemon restarts, while others (dev servers,
 // tsserver, some CLIs) silently stop receiving events. The list over-reports by
-// design.
+// design. One exception narrows it: a process named in an "FSEvents Client State"
+// record logged by the current instance (after the process started) demonstrably
+// holds a stream with the new daemon, so it is not reported as possibly stale.
 package report
 
 import (
@@ -54,6 +56,9 @@ type TrackedProcess struct {
 	Cmdline       string `json:"cmdline"`
 	TrackedReason string `json:"tracked_reason"`
 	PossiblyStale bool   `json:"possibly_stale"`
+	// Reregistered is true when a client-state record from the current fseventsd
+	// instance lists this process, i.e. it holds a stream with the new daemon.
+	Reregistered bool `json:"reregistered_with_current_instance"`
 }
 
 // LiveTracked returns tracked rows whose (pid, start time) is present in the live
@@ -67,6 +72,10 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 	for _, p := range live.Procs {
 		alive[[2]int64{int64(p.PID), p.StartedAt.Unix()}] = p
 	}
+	registered, err := st.ClientPIDsLoggedBy(live.Instance.PID, live.Instance.StartedAt.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
 	instStart := live.Instance.StartedAt.Unix()
 	var out []TrackedProcess
 	for _, r := range rows {
@@ -74,6 +83,8 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 		if !ok {
 			continue
 		}
+		loggedMs, inDump := registered[r.PID]
+		rereg := inDump && r.StartedAt*1000 <= loggedMs
 		out = append(out, TrackedProcess{
 			PID:           r.PID,
 			Name:          r.Name,
@@ -84,7 +95,8 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 			Cwd:           r.Cwd,
 			Cmdline:       r.Cmdline,
 			TrackedReason: r.Reason,
-			PossiblyStale: r.StartedAt < instStart,
+			PossiblyStale: r.StartedAt < instStart && !rereg,
+			Reregistered:  rereg,
 		})
 	}
 	return out, nil
