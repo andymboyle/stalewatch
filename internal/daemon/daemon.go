@@ -226,7 +226,7 @@ func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst
 	}
 
 	begin := time.Now()
-	out, err := fseventsd.QueryStateLog(start)
+	out, cpu, err := fseventsd.QueryStateLog(start)
 	elapsed := time.Since(begin)
 	if err != nil {
 		logger.Error("log query failed", "err", err.Error(), "duration_ms", elapsed.Milliseconds())
@@ -268,7 +268,7 @@ func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst
 	}
 	_ = st.SetMeta(store.MetaLastLogQueryAt, strconv.FormatInt(now.Unix(), 10))
 	_ = st.SetMeta(store.MetaLastLogQueryMs, strconv.FormatInt(elapsed.Milliseconds(), 10))
-	logger.Info("log query done", "start", start.Format(time.RFC3339), "duration_ms", elapsed.Milliseconds(),
+	logger.Info("log query done", "start", start.Format(time.RFC3339), "duration_ms", elapsed.Milliseconds(), "cpu_ms", cpu.Milliseconds(),
 		"globals_seen", len(parsed.Globals), "dumps_seen", len(parsed.Dumps), "globals_new", newGlobals, "dumps_new", newDumps)
 	return maxStringTable
 }

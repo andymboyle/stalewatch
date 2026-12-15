@@ -58,15 +58,20 @@ func SampleMemory(pid int) (MemorySample, error) {
 }
 
 // QueryStateLog runs `log show` for fseventsd state records logged since start
-// and returns the raw compact-style output for ParseStateLog.
-func QueryStateLog(start time.Time) (string, error) {
+// and returns the raw compact-style output for ParseStateLog, plus the CPU time
+// (user + system) the log process used, which the daemon logs as its main cost.
+func QueryStateLog(start time.Time) (string, time.Duration, error) {
 	cmd := exec.Command("/usr/bin/log", "show",
 		"--style", "compact",
 		"--start", start.Format("2006-01-02 15:04:05"),
 		"--predicate", stateLogPredicate)
 	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("log show --start %s: %w", start.Format(time.RFC3339), err)
+	var cpu time.Duration
+	if cmd.ProcessState != nil {
+		cpu = cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
 	}
-	return string(out), nil
+	if err != nil {
+		return "", cpu, fmt.Errorf("log show --start %s: %w", start.Format(time.RFC3339), err)
+	}
+	return string(out), cpu, nil
 }
