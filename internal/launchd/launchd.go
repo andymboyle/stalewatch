@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"text/template"
+	"time"
 
 	"github.com/andymboyle/fsw/internal/config"
 )
@@ -140,8 +141,16 @@ func Install(opts Options, paths config.Paths, out io.Writer) error {
 
 	domain := "gui/" + strconv.Itoa(os.Getuid())
 	// bootout first so re-installing picks up a new binary; failure means it was
-	// not loaded, which is fine.
+	// not loaded, which is fine. bootout returns before the job is fully removed and
+	// an immediate bootstrap then fails with "5: Input/output error", so wait until
+	// `launchctl print` no longer finds the job (at most 15 s).
 	_ = exec.Command("/bin/launchctl", "bootout", domain+"/"+Label).Run()
+	for i := 0; i < 30; i++ {
+		if exec.Command("/bin/launchctl", "print", domain+"/"+Label).Run() != nil {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 	if outb, err := exec.Command("/bin/launchctl", "bootstrap", domain, plistPath).CombinedOutput(); err != nil {
 		return fmt.Errorf("launchctl bootstrap %s %s: %w: %s", domain, plistPath, err, outb)
 	}
