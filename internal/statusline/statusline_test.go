@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/session"
 	"github.com/andymboyle/stalewatch/internal/store"
@@ -82,7 +83,10 @@ func TestRunAgainstDatabase(t *testing.T) {
 			40:  {PID: 40, PPID: 30, Name: "sh", StartedAt: now},
 		}, nil
 	}
-	env := Env{Paths: paths, LogPath: filepath.Join(dir, "statusline.log"), Now: func() time.Time { return now }, ParentPID: 40, LoadTable: table, Deadline: 5 * time.Second}
+	env := Env{Paths: paths, LogPath: filepath.Join(dir, "statusline.log"), Now: func() time.Time { return now }, ParentPID: 40, LoadTable: table, Deadline: 5 * time.Second,
+		Classify: func(int, string) classify.Verdict {
+			return classify.Verdict{Family: classify.FamilyBun, Expectation: classify.Deaf}
+		}}
 	run := func(stdin string, e Env) string {
 		var out bytes.Buffer
 		if code := Run(strings.NewReader(stdin), &out, e); code != 0 {

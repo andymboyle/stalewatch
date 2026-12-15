@@ -12,12 +12,18 @@
 // design. One exception narrows it: a process named in an "FSEvents Client State"
 // record logged by the current instance (after the process started) demonstrably
 // holds a stream with the new daemon, so it is not reported as possibly stale.
+//
+// Each possibly-stale process also carries an expectation from internal/classify
+// (deaf, survives or unknown, by runtime family, with the harness evidence).
+// ExpectedAffected = possibly stale and not expected to survive; that, not
+// PossiblyStale alone, drives status verdicts and exit codes.
 package report
 
 import (
 	"os"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/fseventsd"
 	"github.com/andymboyle/stalewatch/internal/helper"
 	"github.com/andymboyle/stalewatch/internal/procs"
@@ -26,12 +32,15 @@ import (
 
 // Live is what a reader observes directly at call time, independent of how fresh
 // the daemon's data is: the running fseventsd instance, the user's processes and
-// whether the sudoers helper is installed.
+// whether the sudoers helper is installed. Classify inspects a live process's
+// runtime (classify.Classify in production; tests pass a fake, and nil means
+// classify by process name only, without touching the process).
 type Live struct {
 	Now             time.Time
 	Instance        fseventsd.Instance
 	Procs           []procs.Process
 	HelperInstalled bool
+	Classify        func(pid int, name string) classify.Verdict
 }
 
 // GatherLive collects the live snapshot (pgrep + two ps calls, plus a
@@ -46,7 +55,7 @@ func GatherLive() (Live, error) {
 	if err != nil {
 		return Live{}, err
 	}
-	return Live{Now: time.Now(), Instance: inst, Procs: list, HelperInstalled: helper.Installed(helper.ExecRunner)}, nil
+	return Live{Now: time.Now(), Instance: inst, Procs: list, HelperInstalled: helper.Installed(helper.ExecRunner), Classify: classify.Classify}, nil
 }
 
 // TrackedProcess is a tracked process that is still alive, as shown to users.
@@ -64,6 +73,17 @@ type TrackedProcess struct {
 	// Reregistered is true when a client-state record from the current fseventsd
 	// instance lists this process, i.e. it holds a stream with the new daemon.
 	Reregistered bool `json:"reregistered_with_current_instance"`
+	// Runtime, Expectation and the basis fields come from internal/classify: what
+	// this process's runtime family is observed to do across a restart.
+	// RuntimeSignal says how the runtime was detected, ExpectationEvidence cites
+	// the harness results, ExpectationBasis is the two joined for humans.
+	Runtime             string `json:"runtime"`
+	Expectation         string `json:"expectation"`
+	ExpectationBasis    string `json:"expectation_basis"`
+	RuntimeSignal       string `json:"runtime_signal"`
+	ExpectationEvidence string `json:"expectation_evidence"`
+	// ExpectedAffected is PossiblyStale and Expectation is not "survives".
+	ExpectedAffected bool `json:"expected_affected"`
 }
 
 // LiveTracked returns tracked rows whose (pid, start time) is present in the live
@@ -90,18 +110,31 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 		}
 		loggedMs, inDump := registered[r.PID]
 		rereg := inDump && r.StartedAt*1000 <= loggedMs
+		stale := r.StartedAt < instStart && !rereg
+		var v classify.Verdict
+		if live.Classify != nil {
+			v = live.Classify(r.PID, r.Name)
+		} else {
+			v = classify.FromBinary(r.Name, classify.Binary{})
+		}
 		out = append(out, TrackedProcess{
-			PID:           r.PID,
-			Name:          r.Name,
-			StartedAt:     time.Unix(r.StartedAt, 0).Format(time.RFC3339),
-			AgeSeconds:    live.Now.Unix() - r.StartedAt,
-			TTY:           lp.TTY,
-			Worktree:      r.Worktree,
-			Cwd:           r.Cwd,
-			Cmdline:       r.Cmdline,
-			TrackedReason: r.Reason,
-			PossiblyStale: r.StartedAt < instStart && !rereg,
-			Reregistered:  rereg,
+			PID:                 r.PID,
+			Name:                r.Name,
+			StartedAt:           time.Unix(r.StartedAt, 0).Format(time.RFC3339),
+			AgeSeconds:          live.Now.Unix() - r.StartedAt,
+			TTY:                 lp.TTY,
+			Worktree:            r.Worktree,
+			Cwd:                 r.Cwd,
+			Cmdline:             r.Cmdline,
+			TrackedReason:       r.Reason,
+			PossiblyStale:       stale,
+			Reregistered:        rereg,
+			Runtime:             string(v.Family),
+			Expectation:         string(v.Expectation),
+			ExpectationBasis:    v.Basis(),
+			RuntimeSignal:       v.Signal,
+			ExpectationEvidence: v.Evidence,
+			ExpectedAffected:    stale && v.Expectation != classify.Survives,
 		})
 	}
 	return out, nil
@@ -110,9 +143,12 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 // Group is a set of processes sharing a terminal and a git worktree, the unit the user
 // acts on ("go to that tab, restart that dev server").
 type Group struct {
-	TTY       string           `json:"tty"`
-	Worktree  string           `json:"worktree"`
-	Processes []TrackedProcess `json:"processes"`
+	// Expectation is set when every process in the group shares it (stale and
+	// restart lists group per expectation so expected-deaf groups come first).
+	Expectation string           `json:"expectation,omitempty"`
+	TTY         string           `json:"tty"`
+	Worktree    string           `json:"worktree"`
+	Processes   []TrackedProcess `json:"processes"`
 }
 
 // GroupProcesses groups by (tty, worktree) in first-appearance order of the input,

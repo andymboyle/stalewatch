@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/procs"
 )
@@ -16,7 +17,8 @@ import (
 // AffectedNow lists the user's live processes matching the tracking patterns,
 // with command line and worktree, grouped like `stalewatch stale`. Every one of
 // them predates the instance a restart is about to create, so all are marked
-// possibly stale. Returns the groups and the process count.
+// possibly stale, and each carries its runtime's expectation (internal/classify).
+// Returns the groups and the process count.
 func AffectedNow(cfg config.Config) ([]Group, int, error) {
 	all, err := procs.ListUser(os.Getuid())
 	if err != nil {
@@ -38,9 +40,12 @@ func AffectedNow(cfg config.Config) ([]Group, int, error) {
 	var list []TrackedProcess
 	for _, p := range matched {
 		d := details[procs.Key{PID: p.PID, StartedAt: p.StartedAt.Unix()}]
+		v := classify.Classify(p.PID, p.Name)
 		list = append(list, TrackedProcess{PID: p.PID, Name: p.Name, StartedAt: p.StartedAt.Format(time.RFC3339),
 			AgeSeconds: now.Unix() - p.StartedAt.Unix(), TTY: p.TTY, Worktree: procs.WorktreeRoot(d.Cwd), Cwd: d.Cwd,
-			Cmdline: d.Cmdline, TrackedReason: "name", PossiblyStale: true})
+			Cmdline: d.Cmdline, TrackedReason: "name", PossiblyStale: true,
+			Runtime: string(v.Family), Expectation: string(v.Expectation), ExpectationBasis: v.Basis(),
+			RuntimeSignal: v.Signal, ExpectationEvidence: v.Evidence, ExpectedAffected: v.Expectation != classify.Survives})
 	}
-	return GroupProcesses(list), len(list), nil
+	return GroupByExpectation(list), len(list), nil
 }

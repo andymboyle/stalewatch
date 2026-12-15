@@ -111,7 +111,8 @@ func TestStatusJSONShape(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	want := []string{"alerts", "auto_restart", "config_error", "daemon", "exit_code", "fseventsd", "generated_at", "last_restart", "memory", "possibly_stale_count", "probes", "reasons", "schema", "state_record", "table_too_large", "tracked_live_count", "verdict"}
+	want := []string{"alerts", "auto_restart", "config_error", "daemon", "exit_code", "fseventsd", "generated_at", "last_restart", "memory", "possibly_stale_count", "probes", "reasons", "schema",
+		"stale_expected_deaf_count", "stale_expected_survives_count", "stale_expected_unknown_count", "state_record", "table_too_large", "tracked_live_count", "verdict"}
 	if len(keys) != len(want) {
 		t.Fatalf("keys = %v, want %v", keys, want)
 	}

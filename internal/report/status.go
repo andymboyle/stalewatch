@@ -4,6 +4,11 @@
 //
 //	0 = fine, 1 = possibly stale or an alert is active, 2 = error.
 //
+// "Possibly stale" for the verdict means started before the current fseventsd
+// instance AND not expected to survive it: a process whose runtime
+// internal/classify marks "survives" is counted and shown but never makes the
+// exit code 1; "deaf" and "unknown" ones do (see TrackedProcess.ExpectedAffected).
+//
 // Without --pid, exit 1 means any tracked process is possibly stale, a threshold is
 // exceeded (memory, string table, "event table has grown too large" logged by the
 // current instance, consecutive delivery-probe failures), or the daemon's data is
@@ -19,6 +24,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/format"
 	"github.com/andymboyle/stalewatch/internal/probe"
@@ -47,7 +53,11 @@ type Status struct {
 	Daemon             StatusDaemon   `json:"daemon"`
 	TrackedLiveCount   int            `json:"tracked_live_count"`
 	PossiblyStaleCount int            `json:"possibly_stale_count"`
-	Caller             *CallerStatus  `json:"caller,omitempty"`
+	// The possibly-stale processes split by expected behaviour (internal/classify).
+	StaleDeafCount     int           `json:"stale_expected_deaf_count"`
+	StaleUnknownCount  int           `json:"stale_expected_unknown_count"`
+	StaleSurvivesCount int           `json:"stale_expected_survives_count"`
+	Caller             *CallerStatus `json:"caller,omitempty"`
 	// ConfigError is "" when config.json is valid, else why not; see
 	// MarkConfigInvalid.
 	ConfigError string `json:"config_error"`
@@ -309,8 +319,17 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 	}
 	s.TrackedLiveCount = len(tracked)
 	for _, p := range tracked {
-		if p.PossiblyStale {
-			s.PossiblyStaleCount++
+		if !p.PossiblyStale {
+			continue
+		}
+		s.PossiblyStaleCount++
+		switch classify.Expectation(p.Expectation) {
+		case classify.Deaf:
+			s.StaleDeafCount++
+		case classify.Survives:
+			s.StaleSurvivesCount++
+		default:
+			s.StaleUnknownCount++
 		}
 	}
 
@@ -350,9 +369,10 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 			stale = true
 			s.Reasons = append(s.Reasons, fmt.Sprintf("pid %d is possibly affected: %s", s.Caller.PID, s.Caller.Explanation))
 		}
-	} else if s.PossiblyStaleCount > 0 {
+	} else if s.StaleDeafCount+s.StaleUnknownCount > 0 {
 		stale = true
-		s.Reasons = append(s.Reasons, fmt.Sprintf("%d tracked processes started before the current fseventsd instance (see `stalewatch stale`)", s.PossiblyStaleCount))
+		s.Reasons = append(s.Reasons, fmt.Sprintf("%d tracked processes started before the current fseventsd instance: %d expected deaf, %d unknown, %d expected fine (see `stalewatch stale`)",
+			s.PossiblyStaleCount, s.StaleDeafCount, s.StaleUnknownCount, s.StaleSurvivesCount))
 	}
 	switch {
 	case stale:
@@ -507,9 +527,11 @@ func buildCaller(callerPID int, live Live, tracked []TrackedProcess) (CallerStat
 	if t, ok := trackedByPID[self.PID]; ok {
 		c.Tracked = true
 		c.Basis = "self"
-		c.PossiblyAffected = t.PossiblyStale
+		c.PossiblyAffected = t.ExpectedAffected
 		if c.PossiblyAffected {
-			c.Explanation = fmt.Sprintf("%s (pid %d) started before fseventsd pid %d and may hold a deaf FSEvents stream", t.Name, t.PID, live.Instance.PID)
+			c.Explanation = fmt.Sprintf("%s (pid %d) started before fseventsd pid %d; its runtime is expected %s (%s)", t.Name, t.PID, live.Instance.PID, t.Expectation, t.RuntimeSignal)
+		} else if t.PossiblyStale {
+			c.Explanation = fmt.Sprintf("%s (pid %d) started before fseventsd pid %d but its runtime was observed to survive restarts (%s)", t.Name, t.PID, live.Instance.PID, t.RuntimeSignal)
 		} else if t.Reregistered {
 			c.Explanation = fmt.Sprintf("%s (pid %d) started before fseventsd pid %d but a client-state record shows it registered with the current instance", t.Name, t.PID, live.Instance.PID)
 		} else {
@@ -553,11 +575,11 @@ func buildCaller(callerPID int, live Live, tracked []TrackedProcess) (CallerStat
 
 	staleDesc := 0
 	for _, d := range c.TrackedDescendants {
-		if d.PossiblyStale {
+		if d.ExpectedAffected {
 			staleDesc++
 		}
 	}
-	ancestorStale := c.NearestTrackedAncestor != nil && c.NearestTrackedAncestor.PossiblyStale
+	ancestorStale := c.NearestTrackedAncestor != nil && c.NearestTrackedAncestor.ExpectedAffected
 	switch {
 	case c.NearestTrackedAncestor != nil && len(c.TrackedDescendants) > 0:
 		c.Basis = "ancestor_and_descendants"
@@ -574,14 +596,14 @@ func buildCaller(callerPID int, live Live, tracked []TrackedProcess) (CallerStat
 		c.Explanation = "not tracked and no tracked ancestor or descendant; stalewatch has no evidence it watches files"
 	case c.PossiblyAffected && ancestorStale:
 		a := c.NearestTrackedAncestor
-		c.Explanation = fmt.Sprintf("nearest tracked ancestor %s (pid %d) started before the current fseventsd instance", a.Name, a.PID)
+		c.Explanation = fmt.Sprintf("nearest tracked ancestor %s (pid %d) started before the current fseventsd instance; its runtime is expected %s", a.Name, a.PID, a.Expectation)
 		if staleDesc > 0 {
 			c.Explanation += fmt.Sprintf("; %d tracked descendants did too", staleDesc)
 		}
 	case c.PossiblyAffected:
-		c.Explanation = fmt.Sprintf("%d tracked descendants started before the current fseventsd instance", staleDesc)
+		c.Explanation = fmt.Sprintf("%d tracked descendants started before the current fseventsd instance on runtimes expected deaf or unknown", staleDesc)
 	default:
-		c.Explanation = "its tracked relatives all started after the current fseventsd instance"
+		c.Explanation = "its tracked relatives all started after the current fseventsd instance, re-registered, or run on runtimes observed to survive"
 	}
 	return c, nil
 }
@@ -631,7 +653,8 @@ func RenderStatus(w io.Writer, s Status) {
 	} else {
 		fmt.Fprintln(w, "daemon      has never polled")
 	}
-	fmt.Fprintf(w, "processes   %d tracked alive, %d possibly stale (started before fseventsd; run `stalewatch stale`)\n", s.TrackedLiveCount, s.PossiblyStaleCount)
+	fmt.Fprintf(w, "processes   %d tracked alive, %d started before fseventsd: %d expected deaf, %d unknown, %d expected fine (run `stalewatch stale`)\n",
+		s.TrackedLiveCount, s.PossiblyStaleCount, s.StaleDeafCount, s.StaleUnknownCount, s.StaleSurvivesCount)
 	if c := s.Caller; c != nil {
 		fmt.Fprintf(w, "pid %d      %s, started %s, tracked=%v, basis=%s, possibly affected=%v\n", c.PID, c.Name, shortTime(c.StartedAt), c.Tracked, c.Basis, c.PossiblyAffected)
 		fmt.Fprintf(w, "            %s\n", c.Explanation)

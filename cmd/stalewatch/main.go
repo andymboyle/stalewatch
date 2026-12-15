@@ -44,6 +44,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/claudesetup"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/daemon"
@@ -386,6 +387,7 @@ func runHook(paths config.Paths, args []string) int {
 		ParentPID:   os.Getppid(),
 		SessionPID:  sessionPIDOverride(),
 		LoadTable:   session.LoadProcTable,
+		Classify:    classify.Classify,
 		Deadline:    claudeDeadline,
 		PruneStates: true,
 	}
@@ -403,6 +405,7 @@ func runStatusline(paths config.Paths) int {
 		ParentPID:  os.Getppid(),
 		SessionPID: sessionPIDOverride(),
 		LoadTable:  session.LoadProcTable,
+		Classify:   classify.Classify,
 		Deadline:   claudeDeadline,
 		Color:      os.Getenv("NO_COLOR") == "",
 	}

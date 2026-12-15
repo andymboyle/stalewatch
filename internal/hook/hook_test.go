@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/probe"
 	"github.com/andymboyle/stalewatch/internal/session"
@@ -32,6 +33,9 @@ type fixture struct {
 	fsevAt   time.Time
 	sessAt   time.Time
 	logBytes func() string
+	// runtime and expect are what the fake Env.Classify reports for the session.
+	runtime classify.Family
+	expect  classify.Expectation
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -47,7 +51,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { w.Close() })
-	f := &fixture{t: t, w: w, now: t0.Add(2 * time.Hour), fsevPID: 400, fsevAt: t0, sessAt: t0.Add(time.Hour)}
+	f := &fixture{t: t, w: w, now: t0.Add(2 * time.Hour), fsevPID: 400, fsevAt: t0, sessAt: t0.Add(time.Hour), runtime: classify.FamilyBun, expect: classify.Deaf}
 	f.env = Env{
 		Paths:     paths,
 		StateDir:  filepath.Join(paths.DataDir, "hook-state"),
@@ -55,7 +59,10 @@ func newFixture(t *testing.T) *fixture {
 		Now:       func() time.Time { return f.now },
 		ParentPID: 40,
 		LoadTable: f.table,
-		Deadline:  5 * time.Second,
+		Classify: func(pid int, name string) classify.Verdict {
+			return classify.Verdict{Family: f.runtime, Expectation: f.expect, Signal: "fake signal", Evidence: "fake evidence"}
+		},
+		Deadline: 5 * time.Second,
 	}
 	f.logBytes = func() string { b, _ := os.ReadFile(f.env.LogPath); return string(b) }
 	f.restartTo(400, t0)
@@ -134,7 +141,7 @@ func TestOnceOnlyAcrossTwoInstances(t *testing.T) {
 		{"new session after fseventsd start is silent", nil, EventSessionStart, nil},
 		{"second prompt still silent", nil, EventUserPromptSubmit, nil},
 		{"fseventsd restarts: stale said", func() { f.restartTo(401, f.now.Add(-time.Minute)) }, EventUserPromptSubmit,
-			[]string{"fseventsd) restarted", "pid 30", "silently deaf", "`stalewatch stale`", "CLAUDE.md"}},
+			[]string{"fseventsd) restarted", "pid 30", "silently deaf", "expected to be deaf", "`stalewatch stale`", "CLAUDE.md"}},
 		{"same instance: silent", nil, EventUserPromptSubmit, nil},
 		{"memory alert on same instance: alert only", func() { f.memory(2 << 30) }, EventUserPromptSubmit,
 			[]string{"stalewatch alert: fseventsd memory footprint is 2.0 GiB, over the 1.0 GiB alert threshold", "`stalewatch restart`"}},
@@ -338,5 +345,46 @@ func TestConfigInvalidSaidOncePerReason(t *testing.T) {
 	write(`{"no_such_key": 1}`)
 	if _, ctx := f.run(EventUserPromptSubmit, "s"); !strings.Contains(ctx, "no_such_key") {
 		t.Fatalf("new reason: %q", ctx)
+	}
+}
+
+// TestStaleWordingFollowsRuntime: the stale note claims deafness only for a
+// runtime classified deaf, hedges for unknown, and is not said for survives.
+func TestStaleWordingFollowsRuntime(t *testing.T) {
+	cases := []struct {
+		name    string
+		runtime classify.Family
+		expect  classify.Expectation
+		want    []string
+		notWant []string
+	}{
+		{"deaf", classify.FamilyBun, classify.Deaf, []string{"expected to be deaf", "bun: fake signal", "needs a restart"}, []string{"cannot tell"}},
+		{"unknown", classify.FamilyOther, classify.Unknown, []string{"cannot tell", "other (fake signal), which has not been measured", "may be deaf"}, []string{"expected to be deaf"}},
+		{"unidentified", "", "", []string{"could not be identified", "cannot tell"}, []string{"expected to be deaf"}},
+		{"survives", classify.FamilyGo, classify.Survives, nil, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.runtime, f.expect = c.runtime, c.expect
+			f.restartTo(401, f.now.Add(-time.Minute))
+			_, ctx := f.run(EventUserPromptSubmit, "sess-"+c.name)
+			if c.want == nil {
+				if ctx != "" {
+					t.Fatalf("want silence, got %q", ctx)
+				}
+				return
+			}
+			for _, w := range c.want {
+				if !strings.Contains(ctx, w) {
+					t.Errorf("missing %q in %q", w, ctx)
+				}
+			}
+			for _, w := range c.notWant {
+				if strings.Contains(ctx, w) {
+					t.Errorf("unexpected %q in %q", w, ctx)
+				}
+			}
+		})
 	}
 }

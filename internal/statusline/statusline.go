@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/session"
 	"github.com/andymboyle/stalewatch/internal/store"
@@ -48,6 +49,7 @@ type Env struct {
 	ParentPID  int
 	SessionPID int // >0 overrides the walk (STALEWATCH_SESSION_PID)
 	LoadTable  func() (session.ProcTable, error)
+	Classify   func(pid int, name string) classify.Verdict // session runtime (classify.Classify)
 	Deadline   time.Duration
 	Color      bool
 }
@@ -107,6 +109,9 @@ func facts(env Env) (session.Facts, error) {
 		return session.Facts{}, err
 	}
 	in.ConfigError = cfgProblem
+	if found {
+		in.SessionRuntime = env.Classify(sess.PID, sess.Name)
+	}
 	return session.Evaluate(in), nil
 }
 

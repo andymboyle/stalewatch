@@ -9,24 +9,31 @@
 //  2. FindSession walks up from the calling process's parent to the nearest
 //     ancestor named like Claude Code ("claude" / "claude.exe"): that process is
 //     the session. FindFseventsd finds the live fseventsd in the same table.
-//  3. Gather reads the daemon's database (read-only) into an Inputs value.
+//  3. Gather reads the daemon's database (read-only) into an Inputs value, and
+//     the caller sets Inputs.SessionRuntime from its Classify function
+//     (classify.Classify in production: one sysctl plus the Mach-O header of
+//     the session's executable).
 //  4. Evaluate turns Inputs into Facts. It is a pure function, so tests fabricate
 //     Inputs directly; rendering (hook text, status line) lives in the callers.
 //
 // The staleness rule: a session whose Claude Code process started before the
-// current fseventsd instance started is treated as deaf. Established by test on
-// this Mac: when fseventsd restarts, node and bun fs.watch watchers that already
-// existed keep running but never receive another event and never see an error;
-// only restarting the process fixes them. Claude Code is bun-based, so its own
-// watchers (settings, skills, CLAUDE.md) and those of anything it started
-// earlier are in the same state. Unlike `stalewatch stale`, there is no
-// "re-registered" exception here: bun does not re-register.
+// current fseventsd instance started is stale unless its runtime is classified
+// "survives" (internal/classify). Measured by the compatibility harness
+// (docs/COMPATIBILITY.md): when fseventsd restarts, node and bun fs.watch
+// watchers that already existed keep running but never receive another event
+// and never see an error; only restarting the process fixes them. Claude Code's
+// native build is a Bun executable, so its own watchers (settings, skills,
+// CLAUDE.md) are expected deaf; Facts.SessionRuntime lets the hook say "deaf"
+// only when that is the classification and speak more cautiously for
+// "unknown". Unlike `stalewatch stale`, there is no "re-registered" exception
+// here: bun does not re-register.
 package session
 
 import (
 	"fmt"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/procs"
 )
@@ -71,6 +78,9 @@ type Inputs struct {
 	// walk found none (then Stale is never reported).
 	Session      Proc
 	SessionFound bool
+	// SessionRuntime classifies the session's runtime; the zero value (no
+	// classification) is treated like classify.Unknown.
+	SessionRuntime classify.Verdict
 	// RestartSource/RestartReason describe what started the live fseventsd, when
 	// the daemon recorded this instance ("" otherwise).
 	InstanceRecorded bool
@@ -107,17 +117,21 @@ type Facts struct {
 	Fseventsd Proc
 	// InstanceKey identifies the live fseventsd instance ("pid@startunix"); the
 	// hook keys its once-only state on it so a second restart is reported again.
-	InstanceKey      string
-	RestartSource    string
-	RestartReason    string
-	Session          Proc
-	SessionFound     bool
-	Stale            bool
-	DaemonDown       bool
-	SecondsSincePoll int64 // -1 when the daemon never polled
-	FootprintBytes   int64 // -1 when unknown
-	Alerts           []Alert
-	ConfigError      string // "" when config.json is valid
+	InstanceKey    string
+	RestartSource  string
+	RestartReason  string
+	Session        Proc
+	SessionFound   bool
+	SessionRuntime classify.Verdict
+	// StartedBeforeRestart: the session started before the live fseventsd.
+	// Stale: StartedBeforeRestart and the runtime is not classified "survives".
+	StartedBeforeRestart bool
+	Stale                bool
+	DaemonDown           bool
+	SecondsSincePoll     int64 // -1 when the daemon never polled
+	FootprintBytes       int64 // -1 when unknown
+	Alerts               []Alert
+	ConfigError          string // "" when config.json is valid
 }
 
 // FindSession walks up from startPID (the caller's parent) and returns the
@@ -159,6 +173,7 @@ func Evaluate(in Inputs) Facts {
 		RestartReason:    in.RestartReason,
 		Session:          in.Session,
 		SessionFound:     in.SessionFound,
+		SessionRuntime:   in.SessionRuntime,
 		SecondsSincePoll: -1,
 		FootprintBytes:   in.FootprintBytes,
 		ConfigError:      in.ConfigError,
@@ -168,7 +183,8 @@ func Evaluate(in Inputs) Facts {
 	}
 	f.DaemonDown = f.SecondsSincePoll < 0 || f.SecondsSincePoll > int64(in.Cfg.DaemonStaleAfterSeconds)
 	// Seconds resolution on both sides, matching how the daemon stores start times.
-	f.Stale = in.SessionFound && in.Session.StartedAt.Unix() < in.Fseventsd.StartedAt.Unix()
+	f.StartedBeforeRestart = in.SessionFound && in.Session.StartedAt.Unix() < in.Fseventsd.StartedAt.Unix()
+	f.Stale = f.StartedBeforeRestart && in.SessionRuntime.Expectation != classify.Survives
 	if f.DaemonDown {
 		f.FootprintBytes = -1
 		return f

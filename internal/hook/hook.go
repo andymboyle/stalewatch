@@ -11,7 +11,8 @@
 //   - Never break or slow a prompt. Every error (no database, malformed stdin,
 //     locked file, anything) is written as one JSON line to the hook log and the
 //     hook exits 0 with no stdout. The whole run has a hard deadline; past it the
-//     hook gives up silently. Only the process table (one sysctl) and the
+//     hook gives up silently. Only the process table (one sysctl), the
+//     session's executable path (one sysctl) and Mach-O header, and the
 //     database are read: no `ps`, `top`, `log`, `lsof`, sudo or osascript.
 //   - Silent by default. A hook that prints on every prompt trains the agent to
 //     ignore it and costs context on every turn, so output happens only when a
@@ -31,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/format"
 	"github.com/andymboyle/stalewatch/internal/session"
@@ -50,13 +52,15 @@ const maxStdin = 8 << 20
 // Env is everything Run needs from the outside world, passed explicitly so tests
 // can point it at a temp database, temp state dir and fabricated process table.
 type Env struct {
-	Paths       config.Paths
-	StateDir    string // per-session once-only state files
-	LogPath     string // JSON-lines hook log
-	Now         func() time.Time
-	ParentPID   int // where the session walk starts (os.Getppid())
-	SessionPID  int // >0 overrides the walk (STALEWATCH_SESSION_PID)
-	LoadTable   func() (session.ProcTable, error)
+	Paths      config.Paths
+	StateDir   string // per-session once-only state files
+	LogPath    string // JSON-lines hook log
+	Now        func() time.Time
+	ParentPID  int // where the session walk starts (os.Getppid())
+	SessionPID int // >0 overrides the walk (STALEWATCH_SESSION_PID)
+	LoadTable  func() (session.ProcTable, error)
+	// Classify classifies the session's runtime (classify.Classify).
+	Classify    func(pid int, name string) classify.Verdict
 	Deadline    time.Duration
 	PruneStates bool // remove old state files during this run
 }
@@ -200,6 +204,9 @@ func currentFacts(env Env, now time.Time) (session.Facts, error) {
 		return session.Facts{}, err
 	}
 	in.ConfigError = cfgProblem
+	if found {
+		in.SessionRuntime = env.Classify(sess.PID, sess.Name)
+	}
 	return session.Evaluate(in), nil
 }
 
@@ -219,6 +226,7 @@ func Explain(stdout io.Writer, env Env) int {
 	fmt.Fprintf(stdout, "fseventsd:  pid %d, started %s (%s)\n", facts.Fseventsd.PID, format.LocalTime(facts.Fseventsd.StartedAt.Unix()), facts.InstanceKey)
 	if facts.SessionFound {
 		fmt.Fprintf(stdout, "session:    pid %d %s, started %s, stale=%v\n", facts.Session.PID, facts.Session.Name, format.LocalTime(facts.Session.StartedAt.Unix()), facts.Stale)
+		fmt.Fprintf(stdout, "runtime:    %s, expected %s (%s)\n", facts.SessionRuntime.Family, facts.SessionRuntime.Expectation, facts.SessionRuntime.Signal)
 	} else {
 		fmt.Fprintln(stdout, "session:    no Claude Code process among the ancestors; staleness not judged")
 	}

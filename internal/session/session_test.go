@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/probe"
 	"github.com/andymboyle/stalewatch/internal/store"
@@ -89,6 +90,14 @@ func TestEvaluate(t *testing.T) {
 			in.Session.StartedAt = t0.Add(-time.Hour)
 		}, true, true, nil},
 		{"never polled is down", func(in *Inputs) { in.LastPollAt = 0 }, false, true, nil},
+		{"before restart but runtime survives is not stale", func(in *Inputs) {
+			in.Session.StartedAt = t0.Add(-time.Hour)
+			in.SessionRuntime = classify.Verdict{Family: classify.FamilyGo, Expectation: classify.Survives}
+		}, false, false, nil},
+		{"before restart with unknown runtime is stale", func(in *Inputs) {
+			in.Session.StartedAt = t0.Add(-time.Hour)
+			in.SessionRuntime = classify.Verdict{Family: classify.FamilyOther, Expectation: classify.Unknown}
+		}, true, false, nil},
 		{"stale plus two alerts", func(in *Inputs) {
 			in.Session.StartedAt = t0.Add(-time.Hour)
 			in.FootprintBytes = cfg.MemoryAlertBytes * 2
