@@ -191,7 +191,7 @@ func currentFacts(env Env, now time.Time) (session.Facts, error) {
 		return session.Facts{}, err
 	}
 	defer st.Close()
-	cfg, err := config.Load(env.Paths.ConfigPath)
+	cfg, cfgProblem, err := session.LoadConfig(st, env.Paths.ConfigPath)
 	if err != nil {
 		return session.Facts{}, err
 	}
@@ -199,6 +199,7 @@ func currentFacts(env Env, now time.Time) (session.Facts, error) {
 	if err != nil {
 		return session.Facts{}, err
 	}
+	in.ConfigError = cfgProblem
 	return session.Evaluate(in), nil
 }
 

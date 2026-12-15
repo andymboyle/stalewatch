@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -185,5 +186,46 @@ func TestReaderMissingAndConcurrent(t *testing.T) {
 	}
 	if err := r.SetMeta("k", "w"); err == nil {
 		t.Error("reader must be read-only")
+	}
+}
+
+// TestSchemaProblems: a fresh database has none; an old one missing a table and
+// the restart_reason column reports both.
+func TestSchemaProblems(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fresh.db")
+	w, err := OpenWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems, err := w.SchemaProblems()
+	w.Close()
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("fresh db: problems=%v err=%v", problems, err)
+	}
+
+	oldPath := filepath.Join(t.TempDir(), "old.db")
+	w, err = OpenWriter(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.DB.Exec(`DROP TABLE probes`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.DB.Exec(`ALTER TABLE instances DROP COLUMN restart_reason`); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	r, err := OpenReader(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	problems, err = r.SchemaProblems()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "missing table probes,missing column instances.restart_reason"
+	if strings.Join(problems, ",") != want {
+		t.Fatalf("problems = %v, want %s", problems, want)
 	}
 }

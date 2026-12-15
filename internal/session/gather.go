@@ -34,6 +34,22 @@ func Locate(table ProcTable, parentPID, sessionPID int) (fsev Proc, sess Proc, f
 	return fsev, sess, found, nil
 }
 
+// LoadConfig is how every reader (status, doctor, hook, status line) gets its
+// config: config.json when valid, else the config the daemon is running with
+// (meta daemon_config), else the defaults. The second value is "" when the file
+// is valid, else the reason, which callers show as "config invalid: <reason>".
+func LoadConfig(st *store.Store, path string) (config.Config, string, error) {
+	fallback, err := st.GetMeta(store.MetaDaemonConfig)
+	if err != nil {
+		return config.Default(), "", err
+	}
+	cfg, problem := config.LoadWithFallback(path, fallback)
+	if problem != nil {
+		return cfg, problem.Error(), nil
+	}
+	return cfg, "", nil
+}
+
 // Gather reads the database for the live instance fsev. The instance row is
 // matched on (pid, start time) so a database that has not yet seen a fresh
 // restart reports no memory sample rather than the previous instance's.

@@ -126,3 +126,25 @@ func mustNil(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// TestRenderConfigInvalid: a config problem is appended to every shape and long
+// reasons are cut.
+func TestRenderConfigInvalid(t *testing.T) {
+	long := "config /x/config.json: invalid: poll_interval_seconds must be >= 5, got 1"
+	cases := []struct {
+		name string
+		f    session.Facts
+		want string
+	}{
+		{"ok", session.Facts{FootprintBytes: 5_300_000, ConfigError: "bad"}, "fsev 5.1MB ok config invalid: bad"},
+		{"daemon down", session.Facts{DaemonDown: true, ConfigError: "bad"}, "fsev ? (daemon down) config invalid: bad"},
+		{"long reason", session.Facts{FootprintBytes: 5_300_000, ConfigError: long}, "fsev 5.1MB ok config invalid: " + long[:maxReason] + "..."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Render(c.f, false); got != c.want {
+				t.Fatalf("Render = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

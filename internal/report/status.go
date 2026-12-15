@@ -48,6 +48,9 @@ type Status struct {
 	TrackedLiveCount   int            `json:"tracked_live_count"`
 	PossiblyStaleCount int            `json:"possibly_stale_count"`
 	Caller             *CallerStatus  `json:"caller,omitempty"`
+	// ConfigError is "" when config.json is valid, else why not; see
+	// MarkConfigInvalid.
+	ConfigError string `json:"config_error"`
 }
 
 // StatusInstance describes the live fseventsd process.
@@ -165,6 +168,21 @@ type CallerStatus struct {
 	NearestTrackedAncestor *TrackedProcess  `json:"nearest_tracked_ancestor"`
 	TrackedDescendants     []TrackedProcess `json:"tracked_descendants"`
 	Explanation            string           `json:"explanation"`
+}
+
+// MarkConfigInvalid records an invalid config.json (reason from
+// session.LoadConfig) on a built status: it is a reason, and it raises an ok
+// verdict to "alert" (exit 1) because the user's settings are not in effect.
+func MarkConfigInvalid(s *Status, reason string) {
+	if reason == "" {
+		return
+	}
+	s.ConfigError = reason
+	s.Reasons = append(s.Reasons, "config invalid: "+reason)
+	if s.ExitCode == 0 {
+		s.ExitCode = 1
+		s.Verdict = "alert"
+	}
 }
 
 // BuildStatus assembles the status from the store and live snapshot. callerPID 0
@@ -617,6 +635,9 @@ func RenderStatus(w io.Writer, s Status) {
 	if c := s.Caller; c != nil {
 		fmt.Fprintf(w, "pid %d      %s, started %s, tracked=%v, basis=%s, possibly affected=%v\n", c.PID, c.Name, shortTime(c.StartedAt), c.Tracked, c.Basis, c.PossiblyAffected)
 		fmt.Fprintf(w, "            %s\n", c.Explanation)
+	}
+	if s.ConfigError != "" {
+		fmt.Fprintf(w, "config      config invalid: %s (running on the previous settings; see `stalewatch config check`)\n", s.ConfigError)
 	}
 	fmt.Fprintf(w, "verdict     %s (exit %d)\n", s.Verdict, s.ExitCode)
 	for _, r := range s.Reasons {

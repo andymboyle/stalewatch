@@ -1,5 +1,5 @@
 // stale.go implements `stalewatch stale`: live tracked processes that started before the
-// current fseventsd instance, grouped by terminal and git worktree so Andy can walk
+// current fseventsd instance, grouped by terminal and git worktree so the user can walk
 // tab by tab. "Possibly stale" (see live.go) is the strongest claim stalewatch can make.
 package report
 

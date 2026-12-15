@@ -16,13 +16,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
 // ErrNoDatabase means the daemon has not created the database yet.
-var ErrNoDatabase = errors.New("no stalewatch database yet (is the daemon installed? run `stalewatch install` or `stalewatch daemon`)")
+var ErrNoDatabase = errors.New("no stalewatch database yet: the daemon is not installed or has not run its first poll. Next: `stalewatch install`, then `stalewatch doctor`")
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -203,6 +204,48 @@ func OpenReader(path string) (*Store, error) {
 	return &Store{DB: db}, nil
 }
 
+// SchemaProblems lists what an older or damaged database lacks compared with
+// this binary: every table named in the schema constant must exist, and so must
+// the instances.restart_reason column added by migrate. It is read-only; the
+// daemon fixes a stale schema itself on its next start (OpenWriter).
+func (s *Store) SchemaProblems() ([]string, error) {
+	have := map[string]bool{}
+	rows, err := s.DB.Query(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+	if err != nil {
+		return nil, fmt.Errorf("list tables: %w", err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("list tables: %w", err)
+		}
+		have[name] = true
+	}
+	rows.Close()
+	var problems []string
+	for _, line := range strings.Split(schema, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "CREATE TABLE IF NOT EXISTS ")
+		if !ok {
+			continue
+		}
+		name := strings.Fields(rest)[0]
+		if !have[name] {
+			problems = append(problems, "missing table "+name)
+		}
+	}
+	if have["instances"] {
+		var n int
+		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('instances') WHERE name = 'restart_reason'`).Scan(&n); err != nil {
+			return nil, fmt.Errorf("inspect instances: %w", err)
+		}
+		if n == 0 {
+			problems = append(problems, "missing column instances.restart_reason")
+		}
+	}
+	return problems, nil
+}
+
 // Close releases the handle.
 func (s *Store) Close() error { return s.DB.Close() }
 
@@ -221,6 +264,13 @@ const (
 	// MetaLastAutoRestartAttemptAt is when the daemon last ran (or tried to run)
 	// an unattended restart; auto_restart.min_interval_seconds counts from it.
 	MetaLastAutoRestartAttemptAt = "last_auto_restart_attempt_at"
+	// MetaDaemonConfig is the JSON of the config the daemon is running with: the
+	// file when it was valid at daemon start, else the previous MetaDaemonConfig,
+	// else the defaults. It is the fallback when config.json becomes invalid.
+	MetaDaemonConfig = "daemon_config"
+	// MetaConfigError is "" while config.json is valid, else the validation
+	// error the daemon saw on its latest poll.
+	MetaConfigError = "config_error"
 )
 
 // SetMeta stores a string value.

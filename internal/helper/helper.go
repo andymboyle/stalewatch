@@ -1,7 +1,7 @@
 // Package helper manages the one privilege stalewatch can use: a sudoers drop-in
 // that lets the user run exactly `/usr/bin/killall fseventsd` as root without a
 // password. There is no root daemon and no setuid binary; the whole grant is one
-// line Andy can read in /etc/sudoers.d/stalewatch.
+// line the user can read in /etc/sudoers.d/stalewatch.
 //
 // Who uses it:
 //   - `stalewatch install-helper` / `uninstall-helper` (Install / Uninstall) write

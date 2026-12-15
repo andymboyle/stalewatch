@@ -107,7 +107,7 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 	return out, nil
 }
 
-// Group is a set of processes sharing a terminal and a git worktree, the unit Andy
+// Group is a set of processes sharing a terminal and a git worktree, the unit the user
 // acts on ("go to that tab, restart that dev server").
 type Group struct {
 	TTY       string           `json:"tty"`

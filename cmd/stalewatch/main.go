@@ -6,13 +6,22 @@
 //	status/stale/      internal/report   read-only views (text or --json)
 //	clients/history
 //	restart            internal/restart  confirmed `sudo killall fseventsd` + checklist
-//	install/uninstall  internal/launchd  per-user LaunchAgent
+//	install/uninstall  internal/launchd  per-user LaunchAgent (and --purge)
+//	doctor             internal/doctor   read-only self-check
+//	setup claude-code  internal/claudesetup  hooks + status line in ~/.claude/settings.json
+//	config check       internal/config   validate config.json, print the effective config
+//	version            internal/version  build identity (set with -ldflags)
 //	install-helper/    internal/helper   sudoers drop-in allowing only
 //	uninstall-helper                     `killall fseventsd` without a password
 //	hook               internal/hook       Claude Code SessionStart/UserPromptSubmit hook
 //	statusline         internal/statusline Claude Code status line
 //
-// Exit codes: 0 ok, 1 possibly stale / alert (status only), 2 error. hook and
+// Config: no command fails because config.json is invalid. The daemon resolves
+// its own config (see internal/daemon); readers use session.LoadConfig, which
+// falls back to the daemon's last valid config and reports the problem.
+//
+// Exit codes: 0 ok, 1 possibly stale / alert (status), a failed check (doctor),
+// an invalid config (config check) or a refused change (setup), 2 error. hook and
 // statusline always exit 0 (hook --explain exits 2 on error).
 //
 // hook and statusline find their Claude Code session by walking up the parent
@@ -29,13 +38,16 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/claudesetup"
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/daemon"
+	"github.com/andymboyle/stalewatch/internal/doctor"
 	"github.com/andymboyle/stalewatch/internal/helper"
 	"github.com/andymboyle/stalewatch/internal/hook"
 	"github.com/andymboyle/stalewatch/internal/launchd"
@@ -44,6 +56,7 @@ import (
 	"github.com/andymboyle/stalewatch/internal/session"
 	"github.com/andymboyle/stalewatch/internal/statusline"
 	"github.com/andymboyle/stalewatch/internal/store"
+	"github.com/andymboyle/stalewatch/internal/version"
 )
 
 const usage = `stalewatch - fseventsd registry and restart coordinator
@@ -53,15 +66,22 @@ Usage:
   stalewatch stale [--json]              tracked processes that started before the current fseventsd
   stalewatch clients [--json]            latest FSEvents client dump from the unified log
   stalewatch history [--json] [--hours N]  restarts, memory and string-table series
+  stalewatch doctor [--json]             read-only self-check: what works, what does not, how to fix it
   stalewatch restart                     confirm, sudo killall fseventsd, print what to bounce
   stalewatch daemon                      run the poll loop in the foreground (launchd runs this)
-  stalewatch install [--bin-dir D] [--link-dir D]    install and load the LaunchAgent
-  stalewatch uninstall [--bin-dir D] [--link-dir D]  unload and remove it (keeps data)
+  stalewatch install [--bin-dir D] [--link-dir D] [--skip-launchctl]
+                                         install and load the LaunchAgent (creates the config)
+  stalewatch uninstall [--purge] [--bin-dir D] [--link-dir D] [--skip-launchctl]
+                                         unload and remove it; --purge also deletes data, config and logs
   stalewatch install-helper              install /etc/sudoers.d/stalewatch (only killall fseventsd, no password)
   stalewatch uninstall-helper            remove it
+  stalewatch setup claude-code [--remove] [--dry-run] [--force] [--no-statusline]
+                                         add (or remove) the hook and status line in ~/.claude/settings.json
+  stalewatch config check [--json]       validate config.json and print the effective config
   stalewatch hook [--explain]            Claude Code hook (SessionStart, UserPromptSubmit): JSON on stdin,
                                          prints context only when something is new; --explain shows it now
   stalewatch statusline                  Claude Code status line: one short line, e.g. "fsev 5.1MB ok"
+  stalewatch version                     version, commit and build date
 
 Environment:
   STALEWATCH_SESSION_PID=<pid>           hook/statusline: treat pid as the Claude Code session (testing)
@@ -82,21 +102,17 @@ func run(cmd string, args []string) int {
 		return fail(err)
 	}
 	// hook and statusline must never fail loudly, so they are dispatched before
-	// the config is loaded and handle every error themselves.
+	// anything else and handle every error themselves.
 	switch cmd {
 	case "hook":
 		return runHook(paths, args)
 	case "statusline":
 		return runStatusline(paths)
 	}
-	cfg, err := config.Load(paths.ConfigPath)
-	if err != nil {
-		return fail(err)
-	}
 
 	switch cmd {
 	case "daemon":
-		return runDaemon(cfg, paths)
+		return runDaemon(paths)
 	case "status":
 		fs := flag.NewFlagSet("status", flag.ContinueOnError)
 		asJSON := fs.Bool("json", false, "print JSON")
@@ -104,7 +120,7 @@ func run(cmd string, args []string) int {
 		if err := fs.Parse(args); err != nil {
 			return 2
 		}
-		return runStatus(cfg, paths, *asJSON, *pid)
+		return runStatus(paths, *asJSON, *pid)
 	case "stale", "clients", "history":
 		fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		asJSON := fs.Bool("json", false, "print JSON")
@@ -113,7 +129,16 @@ func run(cmd string, args []string) int {
 			return 2
 		}
 		return runView(cmd, paths, *asJSON, *hours)
+	case "doctor":
+		fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "print JSON")
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
+		return runDoctor(paths, *asJSON)
 	case "restart":
+		// restart needs no thresholds; an invalid config must not block it.
+		cfg, _ := config.LoadWithFallback(paths.ConfigPath, "")
 		err := restart.Run(cfg, paths, os.Stdin, os.Stdout)
 		if errors.Is(err, restart.ErrAborted) {
 			return 1
@@ -123,23 +148,7 @@ func run(cmd string, args []string) int {
 		}
 		return 0
 	case "install", "uninstall":
-		home, _ := os.UserHomeDir()
-		fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-		binDir := fs.String("bin-dir", filepath.Join(home, ".local", "bin"), "directory for the installed binary")
-		linkDir := fs.String("link-dir", "/opt/homebrew/bin", "directory on PATH for a symlink to the binary ('' to skip)")
-		if err := fs.Parse(args); err != nil {
-			return 2
-		}
-		opts := launchd.Options{BinDir: *binDir, LinkDir: *linkDir}
-		if cmd == "install" {
-			err = launchd.Install(opts, paths, os.Stdout)
-		} else {
-			err = launchd.Uninstall(opts, os.Stdout)
-		}
-		if err != nil {
-			return fail(err)
-		}
-		return 0
+		return runInstall(cmd, paths, args)
 	case "install-helper":
 		u, err := user.Current()
 		if err != nil {
@@ -164,6 +173,13 @@ func run(cmd string, args []string) int {
 			return fail(err)
 		}
 		return 0
+	case "setup":
+		return runSetup(args)
+	case "config":
+		return runConfig(paths, args)
+	case "version", "--version":
+		fmt.Println(version.String())
+		return 0
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return 0
@@ -171,6 +187,172 @@ func run(cmd string, args []string) int {
 		fmt.Fprintf(os.Stderr, "stalewatch: unknown command %q\n\n%s", cmd, usage)
 		return 2
 	}
+}
+
+// selfPath is the running binary with symlinks resolved, the input to the
+// install-location rule (launchd.BinaryLocation).
+func selfPath() (string, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("locate running binary: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(self)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", self, err)
+	}
+	return resolved, nil
+}
+
+// claudeSettingsPath is Claude Code's user settings file.
+func claudeSettingsPath(home string) string {
+	return filepath.Join(home, ".claude", "settings.json")
+}
+
+// runInstall handles install and uninstall. --skip-launchctl writes or removes
+// the files without loading or unloading the job (packaging, testing under a
+// scratch HOME).
+func runInstall(cmd string, paths config.Paths, args []string) int {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(err)
+	}
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	binDir := fs.String("bin-dir", filepath.Join(home, ".local", "bin"), "directory for the binary copy (ignored for a Homebrew install)")
+	linkDir := fs.String("link-dir", "", "optional directory on PATH for a symlink to the copy")
+	skip := fs.Bool("skip-launchctl", false, "do not load or unload the LaunchAgent")
+	purge := fs.Bool("purge", false, "uninstall only: also delete the database, config, logs and hook state")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	self, err := selfPath()
+	if err != nil {
+		return fail(err)
+	}
+	opts := launchd.Options{Home: home, Self: self, BinDir: *binDir, LinkDir: *linkDir, PathEnv: os.Getenv("PATH"),
+		UID: os.Getuid(), Run: launchd.ExecRunner, Sleep: time.Sleep}
+	if *skip {
+		opts.Run = nil
+	}
+	if cmd == "install" {
+		err = launchd.Install(opts, paths, os.Stdout)
+	} else {
+		_, statErr := os.Stat(helper.SudoersPath)
+		opts.HelperPresent = statErr == nil
+		in, _ := claudesetup.Inspect(claudeSettingsPath(home))
+		opts.ClaudeHooksPresent = in.Any()
+		err = launchd.Uninstall(opts, paths, *purge, os.Stdout)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+// runSetup handles `setup claude-code`. The binary written into the settings
+// is the one the LaunchAgent runs (launchd.BinaryLocation) when it exists, else
+// the running binary.
+func runSetup(args []string) int {
+	if len(args) == 0 || args[0] != "claude-code" {
+		fmt.Fprintf(os.Stderr, "stalewatch: usage: stalewatch setup claude-code [--remove] [--dry-run] [--force] [--no-statusline]\n")
+		return 2
+	}
+	fs := flag.NewFlagSet("setup claude-code", flag.ContinueOnError)
+	remove := fs.Bool("remove", false, "remove stalewatch's hook and status line")
+	dryRun := fs.Bool("dry-run", false, "print the change as a diff and write nothing")
+	force := fs.Bool("force", false, "replace an existing status line that is not stalewatch's")
+	noStatus := fs.Bool("no-statusline", false, "add only the hooks")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(err)
+	}
+	self, err := selfPath()
+	if err != nil {
+		return fail(err)
+	}
+	binary, _ := launchd.BinaryLocation(self, filepath.Join(home, ".local", "bin"))
+	if _, err := os.Stat(binary); err != nil {
+		binary = self
+		if !*remove {
+			fmt.Printf("note: %s is not installed yet; using %s (run stalewatch install first to use a stable path)\n", filepath.Join(home, ".local", "bin", "stalewatch"), self)
+		}
+	}
+	opts := claudesetup.Options{Binary: binary, Remove: *remove, Force: *force, NoStatusLine: *noStatus}
+	err = claudesetup.Apply(claudeSettingsPath(home), opts, *dryRun, time.Now(), os.Stdout)
+	if errors.Is(err, claudesetup.ErrStatusLineTaken) {
+		fmt.Fprintf(os.Stderr, "stalewatch: %v\nnothing was changed\n", err)
+		return 1
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if !*dryRun && !*remove {
+		fmt.Println("Claude Code picks up settings changes automatically; already-open sessions may need a restart for the hooks.")
+	}
+	return 0
+}
+
+// runConfig handles `config check`: exit 0 and the effective config when
+// valid, exit 1 and the reason when not (nothing is created or changed).
+func runConfig(paths config.Paths, args []string) int {
+	if len(args) == 0 || args[0] != "check" {
+		fmt.Fprintf(os.Stderr, "stalewatch: usage: stalewatch config check [--json]\n")
+		return 2
+	}
+	fs := flag.NewFlagSet("config check", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	cfg, err := config.Check(paths.ConfigPath)
+	valid := err == nil || errors.Is(err, config.ErrNoConfigFile)
+	if *asJSON {
+		res := map[string]any{"schema": "stalewatch.config_check.v1", "path": paths.ConfigPath, "valid": valid, "effective": cfg}
+		if err != nil {
+			res["error"] = err.Error()
+		}
+		if !valid {
+			res["effective"] = nil
+		}
+		printJSON(os.Stdout, res)
+	} else if !valid {
+		fmt.Printf("config invalid: %v\n", err)
+	} else {
+		if err != nil {
+			fmt.Printf("%v\n\neffective config (defaults):\n", err)
+		} else {
+			fmt.Printf("%s is valid\n\neffective config (file merged over defaults):\n", paths.ConfigPath)
+		}
+		data, _ := config.Encode(cfg)
+		os.Stdout.Write(data)
+	}
+	if !valid {
+		return 1
+	}
+	return 0
+}
+
+// runDoctor wires the real system into doctor.Env.
+func runDoctor(paths config.Paths, asJSON bool) int {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(err)
+	}
+	env := doctor.Env{
+		Paths: paths, Home: home, UID: os.Getuid(), Now: time.Now(), Version: version.String(),
+		ClaudeSettingsPath: claudeSettingsPath(home),
+		Run:                func(name string, args ...string) ([]byte, error) { return exec.Command(name, args...).Output() },
+		HelperInstalled:    func() bool { return helper.Installed(helper.ExecRunner) },
+	}
+	r := doctor.Run(env)
+	if asJSON {
+		printJSON(os.Stdout, r)
+	} else {
+		doctor.Render(os.Stdout, r)
+	}
+	return r.ExitCode
 }
 
 // claudeDeadline is the hard limit for hook and statusline; past it they give up
@@ -228,8 +410,8 @@ func runStatusline(paths config.Paths) int {
 }
 
 // runDaemon sets up the JSON log file (rotated once at 10 MiB on start) and runs
-// the poll loop.
-func runDaemon(cfg config.Config, paths config.Paths) int {
+// the poll loop, which loads the config itself.
+func runDaemon(paths config.Paths) int {
 	if err := os.MkdirAll(paths.LogDir, 0o755); err != nil {
 		return fail(err)
 	}
@@ -242,14 +424,15 @@ func runDaemon(cfg config.Config, paths config.Paths) int {
 	}
 	defer f.Close()
 	logger := slog.New(slog.NewJSONHandler(f, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	if err := daemon.Run(cfg, paths, logger); err != nil {
+	logger.Info("starting", "version", version.Version, "commit", version.Commit)
+	if err := daemon.Run(paths, logger); err != nil {
 		logger.Error("daemon exited with error", "err", err.Error())
 		return fail(err)
 	}
 	return 0
 }
 
-func runStatus(cfg config.Config, paths config.Paths, asJSON bool, pid int) int {
+func runStatus(paths config.Paths, asJSON bool, pid int) int {
 	live, err := report.GatherLive()
 	if err != nil {
 		return failView("status", asJSON, err)
@@ -259,10 +442,15 @@ func runStatus(cfg config.Config, paths config.Paths, asJSON bool, pid int) int 
 		return failView("status", asJSON, err)
 	}
 	defer st.Close()
+	cfg, cfgProblem, err := session.LoadConfig(st, paths.ConfigPath)
+	if err != nil {
+		return failView("status", asJSON, err)
+	}
 	s, err := report.BuildStatus(st, cfg, live, pid)
 	if err != nil {
 		return failView("status", asJSON, err)
 	}
+	report.MarkConfigInvalid(&s, cfgProblem)
 	if asJSON {
 		printJSON(os.Stdout, s)
 	} else {

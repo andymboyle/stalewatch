@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "\"/opt/tools/stalewatch\" hook", "timeout": 5 },
+          { "type": "command", "command": "/usr/local/bin/prompt-logger" }
+        ]
+      }
+    ]
+  }
+}

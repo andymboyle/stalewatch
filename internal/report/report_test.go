@@ -111,7 +111,7 @@ func TestStatusJSONShape(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	want := []string{"alerts", "auto_restart", "daemon", "exit_code", "fseventsd", "generated_at", "last_restart", "memory", "possibly_stale_count", "probes", "reasons", "schema", "state_record", "table_too_large", "tracked_live_count", "verdict"}
+	want := []string{"alerts", "auto_restart", "config_error", "daemon", "exit_code", "fseventsd", "generated_at", "last_restart", "memory", "possibly_stale_count", "probes", "reasons", "schema", "state_record", "table_too_large", "tracked_live_count", "verdict"}
 	if len(keys) != len(want) {
 		t.Fatalf("keys = %v, want %v", keys, want)
 	}
@@ -268,5 +268,25 @@ func TestStatusProbesTooLargeAndCanary(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered status lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+// TestMarkConfigInvalid: an invalid config raises an ok verdict to alert and is
+// listed as a reason; an existing non-zero verdict is kept.
+func TestMarkConfigInvalid(t *testing.T) {
+	s := Status{Verdict: "ok", Reasons: []string{}}
+	MarkConfigInvalid(&s, "bad key")
+	if s.ExitCode != 1 || s.Verdict != "alert" || s.ConfigError != "bad key" || len(s.Reasons) != 1 || s.Reasons[0] != "config invalid: bad key" {
+		t.Fatalf("status = %+v", s)
+	}
+	s = Status{Verdict: "possibly_stale", ExitCode: 1}
+	MarkConfigInvalid(&s, "x")
+	if s.Verdict != "possibly_stale" {
+		t.Fatalf("verdict changed to %s", s.Verdict)
+	}
+	s = Status{Verdict: "ok"}
+	MarkConfigInvalid(&s, "")
+	if s.ExitCode != 0 || s.ConfigError != "" {
+		t.Fatalf("empty reason changed status: %+v", s)
 	}
 }

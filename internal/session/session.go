@@ -90,6 +90,9 @@ type Inputs struct {
 	ConsecutiveProbeFailures int
 	// LastPollAt is the daemon's last poll (unix seconds), 0 when unknown.
 	LastPollAt int64
+	// ConfigError is "" when config.json is valid, else why it is not (from
+	// LoadConfig). Cfg is then the daemon's last valid config or the defaults.
+	ConfigError string
 }
 
 // Alert is one active alert condition with the numbers that triggered it.
@@ -114,6 +117,7 @@ type Facts struct {
 	SecondsSincePoll int64 // -1 when the daemon never polled
 	FootprintBytes   int64 // -1 when unknown
 	Alerts           []Alert
+	ConfigError      string // "" when config.json is valid
 }
 
 // FindSession walks up from startPID (the caller's parent) and returns the
@@ -157,6 +161,7 @@ func Evaluate(in Inputs) Facts {
 		SessionFound:     in.SessionFound,
 		SecondsSincePoll: -1,
 		FootprintBytes:   in.FootprintBytes,
+		ConfigError:      in.ConfigError,
 	}
 	if in.LastPollAt > 0 {
 		f.SecondsSincePoll = in.Now.Unix() - in.LastPollAt

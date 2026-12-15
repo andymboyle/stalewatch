@@ -106,3 +106,55 @@ func TestProbeCycleReopensDeafCanary(t *testing.T) {
 		t.Errorf("probe ran before its interval: %d fresh rows", len(rows))
 	}
 }
+
+// TestConfigFallbackAndCheck: an invalid config.json leaves the daemon on its
+// last valid config, records config_error and notifies once per distinct error;
+// fixing the file clears it.
+func TestConfigFallbackAndCheck(t *testing.T) {
+	dir := t.TempDir()
+	paths := config.Paths{ConfigPath: filepath.Join(dir, "config.json")}
+	st, err := store.OpenWriter(filepath.Join(dir, "stalewatch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	var sent []string
+	notify := func(title, body string) error { sent = append(sent, body); return nil }
+	write := func(s string) {
+		if err := os.WriteFile(paths.ConfigPath, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// First start with a valid custom file: it is used and stored as the fallback.
+	write(`{"poll_interval_seconds": 45, "memory_sample_interval_seconds": 90}`)
+	cfg, err := resolveConfig(st, paths, logger)
+	if err != nil || cfg.PollIntervalSeconds != 45 {
+		t.Fatalf("valid start: poll=%d err=%v", cfg.PollIntervalSeconds, err)
+	}
+
+	// The file breaks; a restart runs on the stored config, not the defaults.
+	write(`{"poll_interval_seconds": 1}`)
+	cfg, err = resolveConfig(st, paths, logger)
+	if err != nil || cfg.PollIntervalSeconds != 45 {
+		t.Fatalf("invalid start: poll=%d err=%v", cfg.PollIntervalSeconds, err)
+	}
+
+	now := time.Unix(1000, 0)
+	checkConfig(st, paths, logger, notify, now)
+	checkConfig(st, paths, logger, notify, now)
+	if got, _ := st.GetMeta(store.MetaConfigError); got == "" || len(sent) != 1 {
+		t.Fatalf("after invalid: config_error=%q sent=%v", got, sent)
+	}
+	write(`{"bogus_key": true}`)
+	checkConfig(st, paths, logger, notify, now)
+	if len(sent) != 2 {
+		t.Fatalf("a different error should notify again: sent=%v", sent)
+	}
+	write(`{}`)
+	checkConfig(st, paths, logger, notify, now)
+	if got, _ := st.GetMeta(store.MetaConfigError); got != "" || len(sent) != 2 {
+		t.Fatalf("after fix: config_error=%q sent=%v", got, sent)
+	}
+}

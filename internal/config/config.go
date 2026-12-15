@@ -2,14 +2,22 @@
 //
 // Flow: every command calls DefaultPaths() to learn where the database, config and
 // logs live, then Load() to read ~/.config/stalewatch/config.json. Load writes the defaults
-// to disk the first time so Andy (or an agent) can edit one JSON file to tune the
+// to disk the first time so the user (or an agent) can edit one JSON file to tune the
 // daemon. Nothing else in stalewatch hard-codes thresholds or intervals.
+//
+// An invalid file never stops stalewatch. LoadWithFallback returns the problem
+// alongside a usable config: the daemon falls back to the last config it ran with
+// (stored in its database) or the defaults, and every reader reports
+// "config invalid: <reason>". Unknown keys count as invalid, so a typo such as
+// "auto_restart": {"enable": true} is reported instead of silently ignored.
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -157,37 +165,103 @@ func DefaultPaths() (Paths, error) {
 
 // Load reads the config file, creating it with defaults when it does not exist.
 // Keys missing from an existing file keep their default values because the file is
-// decoded on top of Default().
+// decoded on top of Default(). Unknown keys, bad JSON and out-of-range values are
+// errors.
 func Load(path string) (Config, error) {
-	cfg := Default()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		cfg := Default()
 		if err := writeDefault(path, cfg); err != nil {
 			return cfg, err
 		}
 		return cfg, nil
 	}
 	if err != nil {
-		return cfg, fmt.Errorf("read config %s: %w", path, err)
+		return Default(), fmt.Errorf("read config %s: %w", path, err)
 	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return cfg, fmt.Errorf("parse config %s: %w", path, err)
-	}
-	if err := validate(cfg); err != nil {
-		return cfg, fmt.Errorf("invalid config %s: %w", path, err)
+	cfg, err := Parse(data)
+	if err != nil {
+		return cfg, fmt.Errorf("%w (in %s)", err, path)
 	}
 	return cfg, nil
+}
+
+// Parse decodes config JSON on top of Default() and validates it. Unknown keys
+// are rejected (json.Decoder.DisallowUnknownFields), as is anything after the
+// first JSON value. Errors lead with the reason (callers add the path after it)
+// so a truncated message, as in the status line, still says what is wrong.
+func Parse(data []byte) (Config, error) {
+	cfg := Default()
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return Default(), err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return Default(), fmt.Errorf("unexpected data after the JSON object")
+	}
+	if err := validate(cfg); err != nil {
+		return Default(), err
+	}
+	return cfg, nil
+}
+
+// LoadWithFallback is Load that never leaves the caller without a config. When
+// the file is valid (or missing, and so created with defaults) it returns it and
+// a nil problem. Otherwise it returns the problem and, as the config to use,
+// fallbackJSON parsed (the daemon's last valid config, store.MetaDaemonConfig)
+// when that is non-empty and valid, else Default().
+func LoadWithFallback(path string, fallbackJSON string) (Config, error) {
+	cfg, problem := Load(path)
+	if problem == nil {
+		return cfg, nil
+	}
+	if fallbackJSON != "" {
+		if fb, err := Parse([]byte(fallbackJSON)); err == nil {
+			return fb, problem
+		}
+	}
+	return Default(), problem
+}
+
+// ErrNoConfigFile is returned by Check when the file does not exist.
+var ErrNoConfigFile = errors.New("config file does not exist")
+
+// Check validates the file at path without creating it. It returns the
+// effective config (file merged over defaults) when valid.
+func Check(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Default(), fmt.Errorf("%w: %s (stalewatch would create it with the defaults)", ErrNoConfigFile, path)
+	}
+	if err != nil {
+		return Default(), fmt.Errorf("read config %s: %w", path, err)
+	}
+	cfg, err := Parse(data)
+	if err != nil {
+		return cfg, fmt.Errorf("%w (in %s)", err, path)
+	}
+	return cfg, nil
+}
+
+// Encode returns cfg as the indented JSON written to disk.
+func Encode(cfg Config) ([]byte, error) {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode config: %w", err)
+	}
+	return append(data, '\n'), nil
 }
 
 func writeDefault(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
 	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
+	data, err := Encode(cfg)
 	if err != nil {
-		return fmt.Errorf("encode default config: %w", err)
+		return err
 	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("write default config %s: %w", path, err)
 	}
 	return nil

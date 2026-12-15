@@ -5,6 +5,7 @@
 //	stale:<fseventsd pid@start>          once per fseventsd instance
 //	alert:<kind>:<fseventsd pid@start>   once per alert kind per instance
 //	daemon_down                          once per outage (cleared when fresh again)
+//	config_invalid:<reason>              once per distinct config problem
 //
 // The wording follows the Claude Code docs' advice for additionalContext:
 // factual statements about the environment rather than out-of-band commands,
@@ -30,11 +31,14 @@ type Note struct {
 }
 
 // Notes returns every note that applies to f, in a fixed order: daemon down,
-// stale session, then alerts. Pure; the once-only filter is applied by the caller.
+// config invalid, stale session, then alerts. Pure; the once-only filter is applied by the caller.
 func Notes(f session.Facts) []Note {
 	var out []Note
 	if f.DaemonDown {
 		out = append(out, Note{Key: KeyDaemonDown, Text: daemonDownText(f)})
+	}
+	if f.ConfigError != "" {
+		out = append(out, Note{Key: "config_invalid:" + f.ConfigError, Text: configInvalidText(f)})
 	}
 	if f.Stale {
 		out = append(out, Note{Key: "stale:" + f.InstanceKey, Text: staleText(f)})
@@ -107,4 +111,9 @@ func daemonDownText(f session.Facts) string {
 	}
 	return "stalewatch: the stalewatch daemon appears stopped (" + age + "), so its fseventsd memory, alert and restart data is out of date and not reliable. " +
 		"`stalewatch status` shows the details."
+}
+
+func configInvalidText(f session.Facts) string {
+	return "stalewatch: config invalid: " + f.ConfigError + ". stalewatch keeps running on its previous settings (or the defaults) until the file is fixed; " +
+		"`stalewatch config check` shows the problem. This is the user's file to fix."
 }

@@ -1,0 +1,35 @@
+# Homebrew formula template for a future tap (placeholder: <TAP OWNER>/homebrew-tap).
+# Fill in the placeholders from `make dist` output and the published release URL.
+#
+# The LaunchAgent is not managed by `brew services`: after `brew install`, the
+# user runs `stalewatch install`, which detects the Homebrew install and points
+# the agent at #{opt_bin}/stalewatch, the stable path that survives upgrades.
+class Stalewatch < Formula
+  desc "Registry and restart coordinator for the macOS fseventsd memory leak"
+  homepage "https://github.com/andymboyle/stalewatch"
+  url "<RELEASE TARBALL URL>/stalewatch-<VERSION>-darwin-universal.tar.gz"
+  sha256 "<SHA256 FROM dist/*.sha256>"
+  version "<VERSION>"
+  license "MIT"
+
+  depends_on :macos
+
+  def install
+    bin.install "stalewatch"
+  end
+
+  def caveats
+    <<~EOS
+      To start the background daemon (a per-user LaunchAgent, no root):
+        stalewatch install
+      Then check it:
+        stalewatch doctor
+      Before `brew uninstall stalewatch`, run:
+        stalewatch uninstall --purge
+    EOS
+  end
+
+  test do
+    assert_match "stalewatch", shell_output("#{bin}/stalewatch version")
+  end
+end

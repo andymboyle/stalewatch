@@ -17,6 +17,15 @@
 //     internal/autorestart.
 //  9. prune     - hourly retention cleanup.
 //
+// Config: Run loads config.json itself, after opening the database, so an
+// invalid file never stops the daemon (launchd would otherwise respawn it every
+// 30 s, silently). It runs on the file when valid, else on its previous config
+// (meta daemon_config), else the defaults. Every poll re-validates the file
+// (checkConfig); the problem is stored in meta config_error, logged, and
+// notified once per distinct error, so status, doctor, the hook and the status
+// line can say "config invalid: <reason>". A fixed file takes effect when the
+// daemon next starts.
+//
 // Timing state that must survive a daemon restart (last log query, last
 // auto-restart attempt) lives in the meta table; everything else, including the
 // open canary stream, is kept in the pollState struct passed explicitly.
@@ -82,8 +91,9 @@ type pollState struct {
 	canaryID int64
 }
 
-// Run acquires the single-writer lock and polls until SIGINT/SIGTERM.
-func Run(cfg config.Config, paths config.Paths, logger *slog.Logger) error {
+// Run acquires the single-writer lock, resolves the config and polls until
+// SIGINT/SIGTERM.
+func Run(paths config.Paths, logger *slog.Logger) error {
 	if err := os.MkdirAll(paths.DataDir, 0o755); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
 	}
@@ -101,6 +111,11 @@ func Run(cfg config.Config, paths config.Paths, logger *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
+
+	cfg, err := resolveConfig(st, paths, logger)
+	if err != nil {
+		return err
+	}
 
 	now := time.Now()
 	if err := st.SetMeta(store.MetaDaemonPID, strconv.Itoa(os.Getpid())); err != nil {
@@ -144,6 +159,9 @@ func Run(cfg config.Config, paths config.Paths, logger *slog.Logger) error {
 // PollOnce runs one full poll. Exported for tests and for a future `stalewatch poll`.
 func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *slog.Logger, notify Notifier, state *pollState, now time.Time) {
 	begin := time.Now()
+
+	// 0. config file validity (the daemon keeps running on cfg either way).
+	checkConfig(st, paths, logger, notify, now)
 
 	// 1. fseventsd instance.
 	live, err := fseventsd.CurrentInstance()
@@ -232,6 +250,62 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 	_ = st.SetMeta(store.MetaLastPollAt, strconv.FormatInt(now.Unix(), 10))
 	_ = st.SetMeta(store.MetaLastPollMs, strconv.FormatInt(elapsed.Milliseconds(), 10))
 	logger.Debug("poll done", "duration_ms", elapsed.Milliseconds(), "tracked", len(tracked), "possibly_stale", staleCount)
+}
+
+// resolveConfig picks the config the daemon runs with (the file, else the last
+// config it ran with, else the defaults) and stores it as the next fallback.
+func resolveConfig(st *store.Store, paths config.Paths, logger *slog.Logger) (config.Config, error) {
+	fallback, err := st.GetMeta(store.MetaDaemonConfig)
+	if err != nil {
+		return config.Config{}, err
+	}
+	cfg, problem := config.LoadWithFallback(paths.ConfigPath, fallback)
+	if problem != nil {
+		source := "defaults"
+		if fallback != "" {
+			source = "last valid config"
+		}
+		logger.Error("config invalid; running on fallback", "err", problem.Error(), "fallback", source)
+	}
+	data, err := config.Encode(cfg)
+	if err != nil {
+		return config.Config{}, err
+	}
+	if err := st.SetMeta(store.MetaDaemonConfig, string(data)); err != nil {
+		return config.Config{}, err
+	}
+	return cfg, nil
+}
+
+// checkConfig re-validates config.json and records the result in meta
+// config_error. A new problem is logged and notified once; a fixed file is
+// logged and cleared. A missing file is recreated with defaults by config.Load.
+func checkConfig(st *store.Store, paths config.Paths, logger *slog.Logger, notify Notifier, now time.Time) {
+	_, problem := config.Load(paths.ConfigPath)
+	current := ""
+	if problem != nil {
+		current = problem.Error()
+	}
+	previous, err := st.GetMeta(store.MetaConfigError)
+	if err != nil {
+		logger.Error("read config_error failed", "err", err.Error())
+		return
+	}
+	if current == previous {
+		return
+	}
+	if err := st.SetMeta(store.MetaConfigError, current); err != nil {
+		logger.Error("store config_error failed", "err", err.Error())
+		return
+	}
+	if current == "" {
+		logger.Info("config valid again; it takes effect when the daemon restarts", "path", paths.ConfigPath)
+		return
+	}
+	logger.Error("config invalid", "path", paths.ConfigPath, "err", current, "at", now.Format(time.RFC3339))
+	if err := notify("config invalid", current+". Still running on the previous settings. Run: stalewatch config check"); err != nil {
+		logger.Error("notification failed", "kind", "config_invalid", "err", err.Error())
+	}
 }
 
 // sampleMemory stores one top sample and returns the footprint (-1 on failure).

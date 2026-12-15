@@ -14,6 +14,8 @@
 //	fsev 12MB nodeliv          delivery probes failing
 //	fsev 5.1MB stale           this session started before the current fseventsd
 //	fsev ? (daemon down)       daemon data out of date (stale may follow)
+//	fsev 5.1MB ok config invalid: <reason>   config.json is invalid (any shape;
+//	                           reason cut to maxReason characters)
 //	fsev ?                     error
 //
 // Non-ok states are yellow (ANSI 33); the Claude Code docs say the status line
@@ -96,7 +98,7 @@ func facts(env Env) (session.Facts, error) {
 		return session.Facts{}, err
 	}
 	defer st.Close()
-	cfg, err := config.Load(env.Paths.ConfigPath)
+	cfg, cfgProblem, err := session.LoadConfig(st, env.Paths.ConfigPath)
 	if err != nil {
 		return session.Facts{}, err
 	}
@@ -104,18 +106,30 @@ func facts(env Env) (session.Facts, error) {
 	if err != nil {
 		return session.Facts{}, err
 	}
+	in.ConfigError = cfgProblem
 	return session.Evaluate(in), nil
 }
 
+// maxReason bounds the config error shown in the status line.
+const maxReason = 60
+
 // Render turns Facts into the status line text. Pure.
 func Render(f session.Facts, color bool) string {
+	suffix := ""
+	if f.ConfigError != "" {
+		reason := f.ConfigError
+		if len(reason) > maxReason {
+			reason = reason[:maxReason] + "..."
+		}
+		suffix = " " + paint("config invalid: "+reason, color)
+	}
 	var states []string
 	if f.DaemonDown {
 		line := "fsev ? (daemon down)"
 		if f.Stale {
 			line += " " + paint("stale", color)
 		}
-		return line
+		return line + suffix
 	}
 	high, nodeliv := false, false
 	for _, a := range f.Alerts {
@@ -137,7 +151,7 @@ func Render(f session.Facts, color bool) string {
 	if len(states) == 0 {
 		states = append(states, "ok")
 	}
-	return "fsev " + CompactBytes(f.FootprintBytes) + " " + strings.Join(states, " ")
+	return "fsev " + CompactBytes(f.FootprintBytes) + " " + strings.Join(states, " ") + suffix
 }
 
 func paint(word string, color bool) string {

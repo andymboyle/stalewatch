@@ -322,3 +322,21 @@ func mustNil(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// TestConfigInvalidSaidOncePerReason: an invalid config.json is reported once,
+// the hook still works on the fallback config, and a new reason is said again.
+func TestConfigInvalidSaidOncePerReason(t *testing.T) {
+	f := newFixture(t)
+	write := func(s string) { mustNil(t, os.WriteFile(f.env.Paths.ConfigPath, []byte(s), 0o644)) }
+	write(`{"poll_interval_seconds": 1}`)
+	if _, ctx := f.run(EventUserPromptSubmit, "s"); !strings.Contains(ctx, "config invalid:") || !strings.Contains(ctx, "poll_interval_seconds") {
+		t.Fatalf("first: %q", ctx)
+	}
+	if _, ctx := f.run(EventUserPromptSubmit, "s"); ctx != "" {
+		t.Fatalf("repeat: %q", ctx)
+	}
+	write(`{"no_such_key": 1}`)
+	if _, ctx := f.run(EventUserPromptSubmit, "s"); !strings.Contains(ctx, "no_such_key") {
+		t.Fatalf("new reason: %q", ctx)
+	}
+}

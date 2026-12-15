@@ -1,0 +1,18 @@
+# Build and test on macOS. stalewatch is macOS-only (cgo + CoreServices), so
+# there is no Linux job. The tests never shell out to real system tools.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make check
+      - run: make build && ./bin/stalewatch version
+      - run: make universal

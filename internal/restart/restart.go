@@ -6,7 +6,7 @@
 // How it kills: when the sudoers helper (`stalewatch install-helper`) is
 // installed it runs `sudo -n /usr/bin/killall fseventsd`, which needs no
 // password. Otherwise it runs `sudo /usr/bin/killall fseventsd` with the terminal
-// attached, so sudo prompts Andy itself; stalewatch never sees, stores or passes a
+// attached, so sudo prompts the user itself; stalewatch never sees, stores or passes a
 // password.
 //
 // It reads live process state directly rather than the database, so it works even
