@@ -96,3 +96,32 @@ func TestParsePlistNested(t *testing.T) {
 		t.Errorf("parsed %#v", m)
 	}
 }
+
+// TestParseTableTooLarge uses a fixture whose surrounding lines are real fseventsd
+// entries from the target Mac (pids kept, they are not personal). No real
+// "grown too large" line was logged in the 7 days checked, so the two warning lines
+// are synthesised in the same compact format with two plausible wordings.
+func TestParseTableTooLarge(t *testing.T) {
+	data, err := os.ReadFile("testdata/table_too_large_log.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ParseStateLog(string(data))
+	if len(got.Globals) != 1 || got.Globals[0].StringTableCount != 23500000 {
+		t.Errorf("globals = %+v (a hex-tid entry must not swallow the next state record)", got.Globals)
+	}
+	if len(got.TooLarge) != 2 {
+		t.Fatalf("too large = %+v, want 2", got.TooLarge)
+	}
+	first := got.TooLarge[0]
+	wantTime := time.Date(2026, 12, 15, 10, 41, 2, 250_000_000, time.Local)
+	if first.DaemonPID != 312 || !first.LoggedAt.Equal(wantTime) {
+		t.Errorf("first = %+v", first)
+	}
+	if first.Message != "[com.apple.fsevents:daemon] Event table has grown too large; dropping events" {
+		t.Errorf("message = %q", first.Message)
+	}
+	if len(got.Problems) != 0 {
+		t.Errorf("problems = %v", got.Problems)
+	}
+}

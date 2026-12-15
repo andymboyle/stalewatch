@@ -7,6 +7,8 @@
 //	clients/history
 //	restart            internal/restart  confirmed `sudo killall fseventsd` + checklist
 //	install/uninstall  internal/launchd  per-user LaunchAgent
+//	install-helper/    internal/helper   sudoers drop-in allowing only
+//	uninstall-helper                     `killall fseventsd` without a password
 //
 // Exit codes: 0 ok, 1 possibly stale / alert (status only), 2 error.
 package main
@@ -19,10 +21,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/daemon"
+	"github.com/andymboyle/stalewatch/internal/helper"
 	"github.com/andymboyle/stalewatch/internal/launchd"
 	"github.com/andymboyle/stalewatch/internal/report"
 	"github.com/andymboyle/stalewatch/internal/restart"
@@ -40,6 +44,8 @@ Usage:
   stalewatch daemon                      run the poll loop in the foreground (launchd runs this)
   stalewatch install [--bin-dir D] [--link-dir D]    install and load the LaunchAgent
   stalewatch uninstall [--bin-dir D] [--link-dir D]  unload and remove it (keeps data)
+  stalewatch install-helper              install /etc/sudoers.d/stalewatch (only killall fseventsd, no password)
+  stalewatch uninstall-helper            remove it
 `
 
 func main() {
@@ -102,6 +108,30 @@ func run(cmd string, args []string) int {
 			err = launchd.Install(opts, paths, os.Stdout)
 		} else {
 			err = launchd.Uninstall(opts, os.Stdout)
+		}
+		if err != nil {
+			return fail(err)
+		}
+		return 0
+	case "install-helper":
+		u, err := user.Current()
+		if err != nil {
+			return fail(err)
+		}
+		err = helper.Install(u.Username, helper.IsTerminal(os.Stdin), os.Stdin, os.Stdout, helper.ExecRunner, os.TempDir())
+		if errors.Is(err, helper.ErrAborted) {
+			fmt.Fprintln(os.Stdout, err)
+			return 1
+		}
+		if err != nil {
+			return fail(err)
+		}
+		return 0
+	case "uninstall-helper":
+		err := helper.Uninstall(helper.IsTerminal(os.Stdin), os.Stdin, os.Stdout, helper.ExecRunner)
+		if errors.Is(err, helper.ErrAborted) {
+			fmt.Fprintln(os.Stdout, err)
+			return 1
 		}
 		if err != nil {
 			return fail(err)

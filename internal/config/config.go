@@ -54,11 +54,44 @@ type Config struct {
 	// TrackClientStatePids also tracks any of the user's processes named in the
 	// most recent "FSEvents Client State" log record, whatever their name.
 	TrackClientStatePids bool `json:"track_client_state_pids"`
+	// ProbeIntervalSeconds is how often the daemon runs the FSEvents delivery
+	// probes (fresh stream + long-lived canary). 0 disables probing. A probe also
+	// runs right after an fseventsd restart is detected.
+	ProbeIntervalSeconds int `json:"probe_interval_seconds"`
+	// ProbeTimeoutSeconds is how long a probe waits for its file event before the
+	// probe counts as failed.
+	ProbeTimeoutSeconds int `json:"probe_timeout_seconds"`
+	// ProbeFailureAlertCount: this many consecutive fresh-probe failures raise an
+	// alert and make `status` exit non-zero.
+	ProbeFailureAlertCount int `json:"probe_failure_alert_count"`
+	// AutoRestart is the opt-in unattended `killall fseventsd`; see AutoRestart.
+	AutoRestart AutoRestart `json:"auto_restart"`
+}
+
+// AutoRestart configures the daemon's optional unattended restart of fseventsd.
+// It only ever acts when Enabled is true AND the sudoers helper installed by
+// `stalewatch install-helper` is present. Each trigger is evaluated per poll; the
+// first one that fires wins. MinIntervalSeconds is enforced against the last
+// attempt (successful or not), so a failing sudo never turns into a retry loop.
+type AutoRestart struct {
+	Enabled bool `json:"enabled"`
+	// MemoryBytes: restart when the fseventsd footprint reaches this (separate
+	// from, and much higher than, memory_alert_bytes).
+	MemoryBytes int64 `json:"memory_bytes"`
+	// OnTableTooLarge: restart when the current instance has logged
+	// "event table has grown too large".
+	OnTableTooLarge bool `json:"on_table_too_large"`
+	// OnProbeFailures: restart when probe_failure_alert_count consecutive fresh
+	// probes failed. Off by default (alert only).
+	OnProbeFailures bool `json:"on_probe_failures"`
+	// MinIntervalSeconds is the minimum time between automatic restart attempts.
+	MinIntervalSeconds int `json:"min_interval_seconds"`
 }
 
 // Paths are the fixed locations stalewatch reads and writes.
 type Paths struct {
 	DataDir           string // ~/Library/Application Support/stalewatch
+	ProbeDir          string // private directory the delivery probes write into
 	DBPath            string // stalewatch.db inside DataDir
 	LockPath          string // daemon single-instance lock inside DataDir
 	RestartMarkerPath string // JSON lines written by `stalewatch restart`, read by the daemon
@@ -88,7 +121,17 @@ func Default() Config {
 			"Code Helper", "Cursor Helper", "OrbStack Helper",
 			"air", "cargo-watch",
 		},
-		TrackClientStatePids: true,
+		TrackClientStatePids:   true,
+		ProbeIntervalSeconds:   300,
+		ProbeTimeoutSeconds:    10,
+		ProbeFailureAlertCount: 3,
+		AutoRestart: AutoRestart{
+			Enabled:            false,
+			MemoryBytes:        4 << 30,
+			OnTableTooLarge:    true,
+			OnProbeFailures:    false,
+			MinIntervalSeconds: 6 * 3600,
+		},
 	}
 }
 
@@ -102,6 +145,7 @@ func DefaultPaths() (Paths, error) {
 	logDir := filepath.Join(home, "Library", "Logs", "stalewatch")
 	return Paths{
 		DataDir:           dataDir,
+		ProbeDir:          filepath.Join(dataDir, "probe"),
 		DBPath:            filepath.Join(dataDir, "stalewatch.db"),
 		LockPath:          filepath.Join(dataDir, "daemon.lock"),
 		RestartMarkerPath: filepath.Join(dataDir, "restart-requests.jsonl"),
@@ -161,6 +205,21 @@ func validate(cfg Config) error {
 	}
 	if cfg.BackfillDays < 0 || cfg.RetentionDays < 1 {
 		return fmt.Errorf("backfill_days must be >= 0 and retention_days >= 1")
+	}
+	if cfg.ProbeIntervalSeconds != 0 && cfg.ProbeIntervalSeconds < 60 {
+		return fmt.Errorf("probe_interval_seconds must be 0 (off) or >= 60, got %d", cfg.ProbeIntervalSeconds)
+	}
+	if cfg.ProbeTimeoutSeconds < 1 || cfg.ProbeTimeoutSeconds > 60 {
+		return fmt.Errorf("probe_timeout_seconds must be 1..60, got %d", cfg.ProbeTimeoutSeconds)
+	}
+	if cfg.ProbeFailureAlertCount < 1 {
+		return fmt.Errorf("probe_failure_alert_count must be >= 1, got %d", cfg.ProbeFailureAlertCount)
+	}
+	if cfg.AutoRestart.MemoryBytes < 1<<30 {
+		return fmt.Errorf("auto_restart.memory_bytes must be >= 1 GiB, got %d", cfg.AutoRestart.MemoryBytes)
+	}
+	if cfg.AutoRestart.MinIntervalSeconds < 3600 {
+		return fmt.Errorf("auto_restart.min_interval_seconds must be >= 3600, got %d", cfg.AutoRestart.MinIntervalSeconds)
 	}
 	return nil
 }

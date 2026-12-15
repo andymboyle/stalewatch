@@ -20,8 +20,11 @@ import (
 	"time"
 )
 
-// stateLogPredicate selects the daemon's state-dump records.
-const stateLogPredicate = `process == "fseventsd" AND eventType == stateEvent`
+// stateLogPredicate selects the daemon's state-dump records and its "event table
+// has grown too large" warnings in one pass. Measured on the target Mac: the
+// combined predicate costs the same as the state-only one (~1.1 s wall for a
+// 10-minute window), because the cost is reading the log store, not matching.
+const stateLogPredicate = `process == "fseventsd" AND (eventType == stateEvent OR eventMessage CONTAINS[c] "` + TableTooLargePhrase + `")`
 
 // CurrentInstance finds the running fseventsd pid and its start time.
 func CurrentInstance() (Instance, error) {
@@ -57,7 +60,8 @@ func SampleMemory(pid int) (MemorySample, error) {
 	return ParseTop(string(out), pid)
 }
 
-// QueryStateLog runs `log show` for fseventsd state records logged since start
+// QueryStateLog runs `log show` for fseventsd state records (and table-too-large
+// warnings) logged since start
 // and returns the raw compact-style output for ParseStateLog, plus the CPU time
 // (user + system) the log process used, which the daemon logs as its main cost.
 func QueryStateLog(start time.Time) (string, time.Duration, error) {

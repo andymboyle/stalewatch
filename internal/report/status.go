@@ -5,7 +5,9 @@
 //	0 = fine, 1 = possibly stale or an alert is active, 2 = error.
 //
 // Without --pid, exit 1 means any tracked process is possibly stale, a threshold is
-// exceeded, or the daemon's data is stale. With --pid N it means N (judged by
+// exceeded (memory, string table, "event table has grown too large" logged by the
+// current instance, consecutive delivery-probe failures), or the daemon's data is
+// stale. With --pid N it means N (judged by
 // itself if tracked, else by its nearest tracked ancestor and tracked descendants)
 // is possibly stale, or a threshold is exceeded, or the daemon's data is stale.
 package report
@@ -19,6 +21,7 @@ import (
 
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/format"
+	"github.com/andymboyle/stalewatch/internal/probe"
 	"github.com/andymboyle/stalewatch/internal/procs"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
@@ -38,6 +41,9 @@ type Status struct {
 	StateRecord        *StatusState   `json:"state_record"`
 	LastRestart        StatusRestart  `json:"last_restart"`
 	Alerts             StatusAlerts   `json:"alerts"`
+	TableTooLarge      StatusTooLarge `json:"table_too_large"`
+	Probes             StatusProbes   `json:"probes"`
+	AutoRestart        StatusAuto     `json:"auto_restart"`
 	Daemon             StatusDaemon   `json:"daemon"`
 	TrackedLiveCount   int            `json:"tracked_live_count"`
 	PossiblyStaleCount int            `json:"possibly_stale_count"`
@@ -77,7 +83,8 @@ type StatusRestart struct {
 	At                   string `json:"at"`
 	PreviousPID          *int   `json:"previous_pid"`
 	ObservedByStalewatch bool   `json:"observed_by_stalewatch"`
-	Source               string `json:"source"` // observed | stalewatch restart | before_stalewatch
+	Source               string `json:"source"` // external | manual | auto | before_stalewatch
+	Reason               string `json:"reason"`
 }
 
 // StatusAlerts reports thresholds and notifications already sent this instance.
@@ -87,6 +94,53 @@ type StatusAlerts struct {
 	StringTableOverThreshold bool          `json:"string_table_over_threshold"`
 	StringTableThreshold     int64         `json:"string_table_threshold"`
 	Notified                 []store.Alert `json:"notified"`
+}
+
+// StatusTooLarge summarises "event table has grown too large" warnings: how many
+// the current instance logged, and the newest one from any instance.
+type StatusTooLarge struct {
+	CurrentInstanceCount int    `json:"current_instance_count"`
+	LatestAt             string `json:"latest_at"` // "" when never seen
+	LatestDaemonPID      int    `json:"latest_daemon_pid"`
+	LatestMessage        string `json:"latest_message"`
+}
+
+// StatusProbe is one stored probe result.
+type StatusProbe struct {
+	ProbedAt     string `json:"probed_at"`
+	AgeSeconds   int64  `json:"age_seconds"`
+	OK           bool   `json:"ok"`
+	LatencyMs    int64  `json:"latency_ms"`
+	FseventsdPID int    `json:"fseventsd_pid"`
+	Detail       string `json:"detail"`
+}
+
+// StatusProbes reports the delivery probes. SecondsSince*Success is -1 when there
+// has never been a success. CanaryAcrossRestart is one of the probe.Canary*
+// codes, CanaryAcrossRestartText its sentence.
+type StatusProbes struct {
+	IntervalSeconds           int                 `json:"interval_seconds"`
+	Fresh                     *StatusProbe        `json:"fresh"`
+	Canary                    *StatusProbe        `json:"canary"`
+	SecondsSinceFreshSuccess  int64               `json:"seconds_since_fresh_success"`
+	SecondsSinceCanarySuccess int64               `json:"seconds_since_canary_success"`
+	ConsecutiveFreshFailures  int                 `json:"consecutive_fresh_failures"`
+	FailureThreshold          int                 `json:"failure_threshold"`
+	CanaryStream              *store.CanaryStream `json:"canary_stream"`
+	CanaryAcrossRestart       string              `json:"canary_across_restart"`
+	CanaryAcrossRestartText   string              `json:"canary_across_restart_text"`
+}
+
+// StatusAuto reports the optional unattended restart.
+type StatusAuto struct {
+	Enabled            bool   `json:"enabled"`
+	HelperInstalled    bool   `json:"helper_installed"`
+	MemoryBytes        int64  `json:"memory_bytes"`
+	OnTableTooLarge    bool   `json:"on_table_too_large"`
+	OnProbeFailures    bool   `json:"on_probe_failures"`
+	MinIntervalSeconds int    `json:"min_interval_seconds"`
+	LastAutoRestartAt  string `json:"last_auto_restart_at"` // "" when never
+	LastAutoReason     string `json:"last_auto_restart_reason"`
 }
 
 // StatusDaemon reports how fresh the daemon's data is.
@@ -168,6 +222,7 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 	if current != nil && current.RestartSource != "" {
 		s.LastRestart.ObservedByStalewatch = true
 		s.LastRestart.Source = current.RestartSource
+		s.LastRestart.Reason = current.RestartReason
 	}
 	for i := len(instances) - 1; i >= 0; i-- {
 		if instances[i].PID != live.Instance.PID && instances[i].StartedAt < instStart {
@@ -202,6 +257,16 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 		if s.Alerts.Notified, err = st.AlertsForInstance(current.ID); err != nil {
 			return s, err
 		}
+	}
+
+	if s.TableTooLarge, err = buildTooLarge(st, live); err != nil {
+		return s, err
+	}
+	if s.Probes, err = buildProbes(st, cfg, live); err != nil {
+		return s, err
+	}
+	if s.AutoRestart, err = buildAuto(st, cfg, live); err != nil {
+		return s, err
 	}
 
 	// Daemon freshness.
@@ -249,6 +314,14 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 		alert = true
 		s.Reasons = append(s.Reasons, fmt.Sprintf("string_table_count %d exceeds %d", s.StateRecord.StringTableCount, cfg.StringTableAlertCount))
 	}
+	if s.TableTooLarge.CurrentInstanceCount > 0 {
+		alert = true
+		s.Reasons = append(s.Reasons, fmt.Sprintf("fseventsd logged \"event table has grown too large\" %d times this instance", s.TableTooLarge.CurrentInstanceCount))
+	}
+	if s.Probes.ConsecutiveFreshFailures >= s.Probes.FailureThreshold {
+		alert = true
+		s.Reasons = append(s.Reasons, fmt.Sprintf("%d consecutive delivery probes failed: fseventsd is not delivering file events to new streams", s.Probes.ConsecutiveFreshFailures))
+	}
 	if !s.Daemon.Fresh {
 		alert = true
 		s.Reasons = append(s.Reasons, "stalewatch daemon data is stale or missing (is the LaunchAgent running? try `stalewatch install`)")
@@ -272,6 +345,107 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 		s.Verdict, s.ExitCode = "ok", 0
 	}
 	return s, nil
+}
+
+// buildTooLarge counts the current instance's warnings (by pid, logged at or
+// after its start, which guards against pid reuse) and finds the newest one.
+func buildTooLarge(st *store.Store, live Live) (StatusTooLarge, error) {
+	var t StatusTooLarge
+	n, err := st.CountTableTooLarge(live.Instance.PID, live.Instance.StartedAt.UnixMilli())
+	if err != nil {
+		return t, err
+	}
+	t.CurrentInstanceCount = n
+	latest, err := st.LatestTableTooLarge()
+	if err != nil {
+		return t, err
+	}
+	if latest != nil {
+		t.LatestAt = time.UnixMilli(latest.LoggedAtMs).Format(time.RFC3339)
+		t.LatestDaemonPID = latest.DaemonPID
+		t.LatestMessage = latest.Message
+	}
+	return t, nil
+}
+
+// buildProbes gathers the newest fresh and canary results, time since each last
+// succeeded, the run of fresh failures, the newest canary stream, and what the
+// canary observed across the restart that created the live instance.
+func buildProbes(st *store.Store, cfg config.Config, live Live) (StatusProbes, error) {
+	p := StatusProbes{IntervalSeconds: cfg.ProbeIntervalSeconds, FailureThreshold: cfg.ProbeFailureAlertCount, SecondsSinceFreshSuccess: -1, SecondsSinceCanarySuccess: -1}
+	now := live.Now.Unix()
+	fresh, err := st.RecentProbes(probe.KindFresh, cfg.ProbeFailureAlertCount)
+	if err != nil {
+		return p, err
+	}
+	ok := make([]bool, len(fresh))
+	for i, r := range fresh {
+		ok[i] = r.OK
+	}
+	p.ConsecutiveFreshFailures = probe.ConsecutiveFailures(ok)
+	if len(fresh) > 0 {
+		p.Fresh = probeView(fresh[0], now)
+	}
+	canary, err := st.RecentProbes(probe.KindCanary, 1)
+	if err != nil {
+		return p, err
+	}
+	if len(canary) > 0 {
+		p.Canary = probeView(canary[0], now)
+	}
+	if at, err := st.LastProbeSuccessAt(probe.KindFresh); err != nil {
+		return p, err
+	} else if at > 0 {
+		p.SecondsSinceFreshSuccess = now - at
+	}
+	if at, err := st.LastProbeSuccessAt(probe.KindCanary); err != nil {
+		return p, err
+	} else if at > 0 {
+		p.SecondsSinceCanarySuccess = now - at
+	}
+
+	streams, err := st.CanaryStreams()
+	if err != nil {
+		return p, err
+	}
+	if len(streams) > 0 {
+		last := streams[len(streams)-1]
+		p.CanaryStream = &last
+	}
+	canaryProbes, err := st.CanaryProbesSince(0)
+	if err != nil {
+		return p, err
+	}
+	var infos []probe.CanaryStreamInfo
+	for _, c := range streams {
+		infos = append(infos, probe.CanaryStreamInfo{ID: c.ID, FseventsdStartedAt: c.FseventsdStartedAt, ClosedAt: c.ClosedAt})
+	}
+	var pinfos []probe.CanaryProbeInfo
+	for _, r := range canaryProbes {
+		pinfos = append(pinfos, probe.CanaryProbeInfo{CanaryID: r.CanaryID, ProbedAt: r.ProbedAt, OK: r.OK})
+	}
+	p.CanaryAcrossRestart = probe.CanaryAcrossRestart(infos, pinfos, live.Instance.StartedAt.Unix())
+	p.CanaryAcrossRestartText = probe.CanarySentence(p.CanaryAcrossRestart)
+	return p, nil
+}
+
+func probeView(r store.ProbeRow, now int64) *StatusProbe {
+	return &StatusProbe{ProbedAt: time.Unix(r.ProbedAt, 0).Format(time.RFC3339), AgeSeconds: now - r.ProbedAt, OK: r.OK,
+		LatencyMs: r.LatencyMs, FseventsdPID: r.FseventsdPID, Detail: r.Detail}
+}
+
+func buildAuto(st *store.Store, cfg config.Config, live Live) (StatusAuto, error) {
+	a := StatusAuto{Enabled: cfg.AutoRestart.Enabled, HelperInstalled: live.HelperInstalled, MemoryBytes: cfg.AutoRestart.MemoryBytes,
+		OnTableTooLarge: cfg.AutoRestart.OnTableTooLarge, OnProbeFailures: cfg.AutoRestart.OnProbeFailures, MinIntervalSeconds: cfg.AutoRestart.MinIntervalSeconds}
+	last, err := st.LatestAutoRestart()
+	if err != nil {
+		return a, err
+	}
+	if last != nil {
+		a.LastAutoRestartAt = time.Unix(last.StartedAt, 0).Format(time.RFC3339)
+		a.LastAutoReason = last.RestartReason
+	}
+	return a, nil
 }
 
 // growthPerHour compares the latest sample with the first sample since `since`.
@@ -422,9 +596,14 @@ func RenderStatus(w io.Writer, s Status) {
 	if s.LastRestart.PreviousPID != nil {
 		prev = strconv.Itoa(*s.LastRestart.PreviousPID)
 	}
-	fmt.Fprintf(w, "restart     last at %s (previous pid %s, source %s)\n", shortTime(s.LastRestart.At), prev, s.LastRestart.Source)
+	fmt.Fprintf(w, "restart     last at %s (previous pid %s, source %s)", shortTime(s.LastRestart.At), prev, s.LastRestart.Source)
+	if s.LastRestart.Reason != "" {
+		fmt.Fprintf(w, ": %s", s.LastRestart.Reason)
+	}
+	fmt.Fprintln(w)
 	fmt.Fprintf(w, "alerts      memory>%s: %v, string_table>%d: %v, notified this instance: %d\n", format.HumanBytes(s.Alerts.MemoryThresholdBytes), s.Alerts.MemoryOverThreshold,
 		s.Alerts.StringTableThreshold, s.Alerts.StringTableOverThreshold, len(s.Alerts.Notified))
+	renderNewSections(w, s)
 	if s.Daemon.SecondsSinceLastPoll >= 0 {
 		fresh := "fresh"
 		if !s.Daemon.Fresh {
@@ -443,6 +622,70 @@ func RenderStatus(w io.Writer, s Status) {
 	for _, r := range s.Reasons {
 		fmt.Fprintf(w, "  - %s\n", r)
 	}
+}
+
+// renderNewSections prints the table-too-large, probe, canary and auto-restart lines.
+func renderNewSections(w io.Writer, s Status) {
+	t := s.TableTooLarge
+	latest := "never seen"
+	if t.LatestAt != "" {
+		latest = fmt.Sprintf("latest %s from pid %d", shortTime(t.LatestAt), t.LatestDaemonPID)
+	}
+	fmt.Fprintf(w, "too large   %d \"event table has grown too large\" warnings this instance (%s)\n", t.CurrentInstanceCount, latest)
+
+	p := s.Probes
+	if p.IntervalSeconds == 0 {
+		fmt.Fprintln(w, "probes      disabled (probe_interval_seconds is 0)")
+	} else {
+		fmt.Fprintf(w, "probes      fresh %s (last success %s); canary %s (last success %s)\n",
+			probeText(p.Fresh), sinceText(p.SecondsSinceFreshSuccess), probeText(p.Canary), sinceText(p.SecondsSinceCanarySuccess))
+		if p.ConsecutiveFreshFailures > 0 {
+			fmt.Fprintf(w, "            %d consecutive fresh failures (alert at %d)\n", p.ConsecutiveFreshFailures, p.FailureThreshold)
+		}
+	}
+	if c := p.CanaryStream; c != nil {
+		state := "open"
+		if c.ClosedAt != 0 {
+			state = "closed"
+		}
+		fmt.Fprintf(w, "canary      stream #%d %s, opened %s under fseventsd pid %d (%s); %s\n", c.ID, state,
+			format.LocalTime(c.OpenedAt), c.FseventsdPID, c.Reason, p.CanaryAcrossRestartText)
+	} else {
+		fmt.Fprintf(w, "canary      no canary stream opened yet; %s\n", p.CanaryAcrossRestartText)
+	}
+
+	a := s.AutoRestart
+	helperText, autoText := "no", "disabled"
+	if a.HelperInstalled {
+		helperText = "yes"
+	}
+	if a.Enabled {
+		autoText = fmt.Sprintf("enabled (memory>=%s, table_too_large=%v, probe_failures=%v, min interval %s)", format.HumanBytes(a.MemoryBytes),
+			a.OnTableTooLarge, a.OnProbeFailures, format.HumanDuration(time.Duration(a.MinIntervalSeconds)*time.Second))
+	}
+	fmt.Fprintf(w, "auto        helper installed: %s; auto-restart: %s", helperText, autoText)
+	if a.LastAutoRestartAt != "" {
+		fmt.Fprintf(w, "; last %s (%s)", shortTime(a.LastAutoRestartAt), a.LastAutoReason)
+	}
+	fmt.Fprintln(w)
+}
+
+func probeText(p *StatusProbe) string {
+	if p == nil {
+		return "not run yet"
+	}
+	ago := format.HumanDuration(time.Duration(p.AgeSeconds) * time.Second)
+	if p.OK {
+		return fmt.Sprintf("ok %dms %s ago", p.LatencyMs, ago)
+	}
+	return fmt.Sprintf("FAILED %s ago (%s)", ago, p.Detail)
+}
+
+func sinceText(sec int64) string {
+	if sec < 0 {
+		return "never"
+	}
+	return format.HumanDuration(time.Duration(sec)*time.Second) + " ago"
 }
 
 func growthText(v *int64) string {

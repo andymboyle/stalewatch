@@ -1,0 +1,11 @@
+Timestamp               Ty Process[PID:TID]
+2026-12-15 10:38:53.106 E  fseventsd[312:b6593f4] [com.apple.fsevents:daemon] client_buffer_flush: sending USER DROPPED event to pid 8094
+2026-12-15 10:41:02.250 E  fseventsd[312:b6593f4] [com.apple.fsevents:daemon] Event table has grown too large; dropping events
+2026-12-15 10:42:00.000 Sd fseventsd[312:0] FSEvents Global State
+{
+    "curr_event_id" = 1980797999;
+    "num_clients" = 250;
+    "proc_name" = fseventsd;
+    "string_table_count" = 23500000;
+}
+2026-12-15 10:43:10.500 Df fseventsd[312:b6b20a1] [com.apple.fsevents:daemon] event table has grown too large (max 8192)

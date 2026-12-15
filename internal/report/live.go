@@ -19,19 +19,24 @@ import (
 	"time"
 
 	"github.com/andymboyle/stalewatch/internal/fseventsd"
+	"github.com/andymboyle/stalewatch/internal/helper"
 	"github.com/andymboyle/stalewatch/internal/procs"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // Live is what a reader observes directly at call time, independent of how fresh
-// the daemon's data is: the running fseventsd instance and the user's processes.
+// the daemon's data is: the running fseventsd instance, the user's processes and
+// whether the sudoers helper is installed.
 type Live struct {
-	Now      time.Time
-	Instance fseventsd.Instance
-	Procs    []procs.Process
+	Now             time.Time
+	Instance        fseventsd.Instance
+	Procs           []procs.Process
+	HelperInstalled bool
 }
 
-// GatherLive collects the live snapshot (pgrep + two ps calls; no root, no top).
+// GatherLive collects the live snapshot (pgrep + two ps calls, plus a
+// non-prompting `sudo -n -l` only when /etc/sudoers.d/stalewatch exists; no root,
+// no top).
 func GatherLive() (Live, error) {
 	inst, err := fseventsd.CurrentInstance()
 	if err != nil {
@@ -41,7 +46,7 @@ func GatherLive() (Live, error) {
 	if err != nil {
 		return Live{}, err
 	}
-	return Live{Now: time.Now(), Instance: inst, Procs: list}, nil
+	return Live{Now: time.Now(), Instance: inst, Procs: list, HelperInstalled: helper.Installed(helper.ExecRunner)}, nil
 }
 
 // TrackedProcess is a tracked process that is still alive, as shown to users.

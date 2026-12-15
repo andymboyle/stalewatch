@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/fseventsd"
+	"github.com/andymboyle/stalewatch/internal/probe"
 	"github.com/andymboyle/stalewatch/internal/procs"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
@@ -109,7 +111,7 @@ func TestStatusJSONShape(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	want := []string{"alerts", "daemon", "exit_code", "fseventsd", "generated_at", "last_restart", "memory", "possibly_stale_count", "reasons", "schema", "state_record", "tracked_live_count", "verdict"}
+	want := []string{"alerts", "auto_restart", "daemon", "exit_code", "fseventsd", "generated_at", "last_restart", "memory", "possibly_stale_count", "probes", "reasons", "schema", "state_record", "table_too_large", "tracked_live_count", "verdict"}
 	if len(keys) != len(want) {
 		t.Fatalf("keys = %v, want %v", keys, want)
 	}
@@ -127,7 +129,7 @@ func TestStatusJSONShape(t *testing.T) {
 	if !s.Alerts.MemoryOverThreshold || s.Alerts.StringTableOverThreshold {
 		t.Errorf("alerts = %+v", s.Alerts)
 	}
-	if s.LastRestart.PreviousPID == nil || *s.LastRestart.PreviousPID != 312 || s.LastRestart.Source != "observed" {
+	if s.LastRestart.PreviousPID == nil || *s.LastRestart.PreviousPID != 312 || s.LastRestart.Source != store.SourceExternal {
 		t.Errorf("last restart = %+v", s.LastRestart)
 	}
 	if s.Memory.GrowthBytesPerHourLast1 == nil || *s.Memory.GrowthBytesPerHourLast1 <= 0 {
@@ -172,5 +174,99 @@ func TestStatusCaller(t *testing.T) {
 	}
 	if _, err := BuildStatus(st, cfg, live, 99999); err == nil {
 		t.Error("unknown pid must be an error")
+	}
+}
+
+// TestStatusProbesTooLargeAndCanary covers the delivery-probe, table-too-large and
+// auto-restart sections: their values, the alert verdict they cause, and the
+// rendered text.
+func TestStatusProbesTooLargeAndCanary(t *testing.T) {
+	st, live := fixture(t)
+	cfg := config.Default()
+	cfg.MemoryAlertBytes = 8 << 30 // isolate the new alert conditions
+	T := live.Instance.StartedAt
+	now := live.Now
+
+	// Baseline for pid 200 (fresh, tracked): nothing new recorded -> ok.
+	s, err := BuildStatus(st, cfg, live, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Verdict != "ok" || s.Probes.Fresh != nil || s.Probes.SecondsSinceFreshSuccess != -1 || s.TableTooLarge.LatestAt != "" {
+		t.Fatalf("baseline = %+v %+v %+v", s.Verdict, s.Probes, s.TableTooLarge)
+	}
+	if s.Probes.CanaryAcrossRestart != probe.CanaryNoRestart || s.AutoRestart.Enabled || s.AutoRestart.HelperInstalled {
+		t.Errorf("baseline canary/auto = %s %+v", s.Probes.CanaryAcrossRestart, s.AutoRestart)
+	}
+
+	// A canary opened under the previous instance (pid 312) that went deaf after
+	// the restart, then a re-opened one; fresh probes: ok, then two failures.
+	pre, _ := st.InsertCanaryStream(store.CanaryStream{OpenedAt: T.Add(-time.Hour).Unix(), FseventsdPID: 312, FseventsdStartedAt: T.Add(-72 * time.Hour).Unix(), Reason: "daemon_start"})
+	post, _ := st.InsertCanaryStream(store.CanaryStream{OpenedAt: T.Add(time.Minute).Unix(), FseventsdPID: 4242, FseventsdStartedAt: T.Unix(), Reason: "reopened_deaf"})
+	probes := []store.ProbeRow{
+		{ProbedAt: T.Add(-30 * time.Minute).Unix(), Kind: "canary", OK: true, LatencyMs: 4, FseventsdPID: 312, CanaryID: pre},
+		{ProbedAt: T.Add(time.Minute).Unix(), Kind: "fresh", OK: true, LatencyMs: 5, FseventsdPID: 4242},
+		{ProbedAt: T.Add(time.Minute).Unix(), Kind: "canary", OK: false, LatencyMs: -1, FseventsdPID: 4242, CanaryID: pre, Detail: "no event within 10s"},
+		{ProbedAt: now.Add(-10 * time.Minute).Unix(), Kind: "canary", OK: true, LatencyMs: 6, FseventsdPID: 4242, CanaryID: post},
+		{ProbedAt: now.Add(-10 * time.Minute).Unix(), Kind: "fresh", OK: false, LatencyMs: -1, FseventsdPID: 4242, Detail: "no event within 10s"},
+		{ProbedAt: now.Add(-5 * time.Minute).Unix(), Kind: "fresh", OK: false, LatencyMs: -1, FseventsdPID: 4242, Detail: "no event within 10s"},
+	}
+	for _, p := range probes {
+		if err := st.InsertProbe(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, _ = BuildStatus(st, cfg, live, 200)
+	if s.Probes.ConsecutiveFreshFailures != 2 || s.Verdict != "ok" {
+		t.Errorf("two failures must not alert yet: %d %s %v", s.Probes.ConsecutiveFreshFailures, s.Verdict, s.Reasons)
+	}
+	if s.Probes.CanaryAcrossRestart != probe.CanaryDeafened || s.Probes.CanaryStream == nil || s.Probes.CanaryStream.ID != post {
+		t.Errorf("canary = %s %+v", s.Probes.CanaryAcrossRestart, s.Probes.CanaryStream)
+	}
+	if s.Probes.Fresh == nil || s.Probes.Fresh.OK || s.Probes.Canary == nil || !s.Probes.Canary.OK || s.Probes.SecondsSinceFreshSuccess <= 0 {
+		t.Errorf("latest probes = %+v %+v since=%d", s.Probes.Fresh, s.Probes.Canary, s.Probes.SecondsSinceFreshSuccess)
+	}
+
+	// A third failure reaches the default threshold of 3 -> alert, exit 1.
+	if err := st.InsertProbe(store.ProbeRow{ProbedAt: now.Add(-time.Minute).Unix(), Kind: "fresh", LatencyMs: -1, FseventsdPID: 4242, Detail: "no event within 10s"}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = BuildStatus(st, cfg, live, 200)
+	if s.Probes.ConsecutiveFreshFailures != 3 || s.Verdict != "alert" || s.ExitCode != 1 {
+		t.Errorf("three failures: %d %s %d", s.Probes.ConsecutiveFreshFailures, s.Verdict, s.ExitCode)
+	}
+
+	// A warning from the previous instance does not count; one from the current does.
+	if _, err := st.InsertTableTooLarge(store.TableTooLarge{LoggedAtMs: T.Add(-time.Hour).UnixMilli(), DaemonPID: 312, Message: "event table has grown too large"}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = BuildStatus(st, cfg, live, 200)
+	if s.TableTooLarge.CurrentInstanceCount != 0 || s.TableTooLarge.LatestDaemonPID != 312 {
+		t.Errorf("previous-instance warning: %+v", s.TableTooLarge)
+	}
+	if _, err := st.InsertTableTooLarge(store.TableTooLarge{LoggedAtMs: now.Add(-time.Minute).UnixMilli(), DaemonPID: 4242, Message: "event table has grown too large"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertProbe(store.ProbeRow{ProbedAt: now.Unix(), Kind: "fresh", OK: true, LatencyMs: 7, FseventsdPID: 4242}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = BuildStatus(st, cfg, live, 200)
+	if s.TableTooLarge.CurrentInstanceCount != 1 || s.Probes.ConsecutiveFreshFailures != 0 || s.Verdict != "alert" {
+		t.Errorf("current warning: %+v failures=%d verdict=%s", s.TableTooLarge, s.Probes.ConsecutiveFreshFailures, s.Verdict)
+	}
+
+	var buf strings.Builder
+	RenderStatus(&buf, s)
+	out := buf.String()
+	for _, want := range []string{
+		"too large   1 \"event table has grown too large\" warnings this instance (latest ",
+		"probes      fresh ok 7ms 0s ago (last success 0s ago); canary ok 6ms 10m",
+		"canary      stream #2 open, opened ",
+		"canary stream opened before the restart stopped receiving events",
+		"auto        helper installed: no; auto-restart: disabled",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered status lacks %q:\n%s", want, out)
+		}
 	}
 }

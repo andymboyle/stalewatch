@@ -6,6 +6,7 @@
 //   - `top -l 1 -pid N -stats pid,mem,cmprs`   -> MemorySample
 //   - `ps -o lstart=`                          -> start time
 //   - `/usr/bin/log show --style compact ...`  -> GlobalState / ClientDump records
+//     and "event table has grown too large" warnings (TableTooLarge)
 package fseventsd
 
 import (
@@ -61,11 +62,27 @@ type ClientDump struct {
 	Clients   []Client
 }
 
+// TableTooLarge is one fseventsd warning that its event table has grown too large,
+// the condition other fseventsd watchdogs restart on. Message keeps the whole
+// entry text (first line plus any continuation lines), trimmed.
+type TableTooLarge struct {
+	LoggedAt  time.Time
+	DaemonPID int
+	Message   string
+}
+
+// TableTooLargePhrase is matched case-insensitively against each log entry. The
+// exact wording is unconfirmed on this machine (no such line was logged in the
+// 7 days checked), so the match is on the distinctive core of the phrase rather
+// than the whole sentence. LogPredicate uses the same phrase.
+const TableTooLargePhrase = "grown too large"
+
 // StateLog is everything parsed from one `log show` run. Problems lists records
 // that were recognised but could not be parsed (for example a truncated body).
 type StateLog struct {
 	Globals  []GlobalState
 	Dumps    []ClientDump
+	TooLarge []TableTooLarge
 	Problems []string
 }
 
@@ -128,10 +145,12 @@ func ParseLstart(s string) (time.Time, error) {
 }
 
 // logHeader matches the first line of a compact-style log entry, e.g.
-// "2026-12-09 14:02:40.372 Sd fseventsd[312:0] FSEvents Global State".
-var logHeader = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+\s+fseventsd\[(\d+):\d+\] (.*)$`)
+// "2026-12-09 14:02:40.372 Sd fseventsd[312:0] FSEvents Global State" or
+// "2026-12-15 10:39:03.123 E  fseventsd[312:b4f4] [com.apple.fsevents:daemon] ...".
+// State events carry thread id 0; ordinary entries carry a hex thread id.
+var logHeader = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+\s+fseventsd\[(\d+):[0-9a-fA-F]+\] (.*)$`)
 
-// ParseStateLog splits compact `log show` output into records and parses the two
+// ParseStateLog splits compact `log show` output into records and parses the three
 // kinds stalewatch understands. Other entries, the column header line and malformed
 // headers are skipped silently; recognised records whose body fails to parse are
 // reported in Problems and skipped.
@@ -181,6 +200,11 @@ func ParseStateLog(output string) StateLog {
 				continue
 			}
 			out.Dumps = append(out.Dumps, ClientDump{LoggedAt: r.loggedAt, DaemonPID: r.daemonPID, Clients: clients})
+		default:
+			text := strings.TrimSpace(strings.Join(append([]string{r.title}, r.body...), "\n"))
+			if strings.Contains(strings.ToLower(text), TableTooLargePhrase) {
+				out.TooLarge = append(out.TooLarge, TableTooLarge{LoggedAt: r.loggedAt, DaemonPID: r.daemonPID, Message: text})
+			}
 		}
 	}
 	return out

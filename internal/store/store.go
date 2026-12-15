@@ -30,8 +30,10 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 );
 -- One row per observed fseventsd process. A new row after the first is a restart.
--- restart_source: '' for the first instance stalewatch ever saw, 'observed' when the daemon
--- noticed a new pid, 'stalewatch restart' when a restart marker from the coordinator matches.
+-- restart_source: '' for the first instance stalewatch ever saw; 'external' when the
+-- daemon noticed a new pid it did not cause; 'manual' when a restart marker from
+-- 'stalewatch restart' matches; 'auto' when the daemon's unattended restart caused it.
+-- restart_reason: free text, e.g. the auto-restart trigger.
 CREATE TABLE IF NOT EXISTS instances (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   pid            INTEGER NOT NULL,
@@ -39,6 +41,7 @@ CREATE TABLE IF NOT EXISTS instances (
   first_seen     INTEGER NOT NULL,
   last_seen      INTEGER NOT NULL,
   restart_source TEXT NOT NULL DEFAULT '',
+  restart_reason TEXT NOT NULL DEFAULT '',
   UNIQUE(pid, started_at)
 );
 CREATE TABLE IF NOT EXISTS memory_samples (
@@ -94,6 +97,36 @@ CREATE TABLE IF NOT EXISTS processes (
   PRIMARY KEY (pid, started_at)
 );
 CREATE INDEX IF NOT EXISTS processes_by_last_seen ON processes(last_seen);
+-- "event table has grown too large" warnings from fseventsd, deduped by log time.
+CREATE TABLE IF NOT EXISTS table_too_large (
+  logged_at_ms INTEGER NOT NULL,
+  daemon_pid   INTEGER NOT NULL,
+  message      TEXT NOT NULL,
+  PRIMARY KEY (logged_at_ms, daemon_pid)
+);
+-- Long-lived canary FSEvents streams the daemon opened. reason: 'daemon_start' or
+-- 'reopened_deaf'. closed_at is 0 while open; a daemon that starts closes any rows
+-- its predecessor left open.
+CREATE TABLE IF NOT EXISTS canary_streams (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  opened_at            INTEGER NOT NULL,
+  fseventsd_pid        INTEGER NOT NULL,
+  fseventsd_started_at INTEGER NOT NULL,
+  reason               TEXT NOT NULL,
+  closed_at            INTEGER NOT NULL DEFAULT 0
+);
+-- Delivery probe results. kind: 'fresh' or 'canary'; latency_ms -1 when no event
+-- arrived; canary_id is 0 for fresh probes.
+CREATE TABLE IF NOT EXISTS probes (
+  probed_at     INTEGER NOT NULL,
+  kind          TEXT NOT NULL,
+  ok            INTEGER NOT NULL,
+  latency_ms    INTEGER NOT NULL,
+  fseventsd_pid INTEGER NOT NULL,
+  canary_id     INTEGER NOT NULL DEFAULT 0,
+  detail        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS probes_by_kind_time ON probes(kind, probed_at);
 -- One notification per (fseventsd instance, kind) at most.
 CREATE TABLE IF NOT EXISTS alerts (
   instance_id INTEGER NOT NULL,
@@ -124,7 +157,33 @@ func OpenWriter(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply schema to %s: %w", path, err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate %s: %w", path, err)
+	}
 	return &Store{DB: db}, nil
+}
+
+// migrate upgrades databases created by earlier versions. Each step is
+// idempotent: add instances.restart_reason if missing, then rename the old
+// restart_source values to the manual/auto/external vocabulary.
+func migrate(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('instances') WHERE name = 'restart_reason'`).Scan(&n); err != nil {
+		return fmt.Errorf("inspect instances: %w", err)
+	}
+	if n == 0 {
+		if _, err := db.Exec(`ALTER TABLE instances ADD COLUMN restart_reason TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add restart_reason: %w", err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE instances SET restart_source = 'external' WHERE restart_source = 'observed'`); err != nil {
+		return fmt.Errorf("rename observed source: %w", err)
+	}
+	if _, err := db.Exec(`UPDATE instances SET restart_source = 'manual' WHERE restart_source = 'stalewatch restart'`); err != nil {
+		return fmt.Errorf("rename manual source: %w", err)
+	}
+	return nil
 }
 
 // OpenReader opens an existing database read-only.
@@ -159,6 +218,9 @@ const (
 	MetaDaemonPID        = "daemon_pid"
 	MetaDaemonStartedAt  = "daemon_started_at"
 	MetaLastProcScanSize = "last_process_scan_tracked"
+	// MetaLastAutoRestartAttemptAt is when the daemon last ran (or tried to run)
+	// an unattended restart; auto_restart.min_interval_seconds counts from it.
+	MetaLastAutoRestartAttemptAt = "last_auto_restart_attempt_at"
 )
 
 // SetMeta stores a string value.
@@ -193,14 +255,22 @@ type Instance struct {
 	FirstSeen     int64  `json:"first_seen_unix"`
 	LastSeen      int64  `json:"last_seen_unix"`
 	RestartSource string `json:"restart_source"`
+	RestartReason string `json:"restart_reason"`
 }
+
+// Restart sources stored in instances.restart_source.
+const (
+	SourceExternal = "external"
+	SourceManual   = "manual"
+	SourceAuto     = "auto"
+)
 
 // RecordInstance upserts the current fseventsd instance. It returns the row and
 // isRestart=true when this is a new instance and an earlier instance exists.
 func (s *Store) RecordInstance(pid int, startedAt, now int64) (Instance, bool, error) {
 	var inst Instance
-	err := s.DB.QueryRow(`SELECT id, pid, started_at, first_seen, last_seen, restart_source FROM instances WHERE pid = ? AND started_at = ?`, pid, startedAt).
-		Scan(&inst.ID, &inst.PID, &inst.StartedAt, &inst.FirstSeen, &inst.LastSeen, &inst.RestartSource)
+	err := s.DB.QueryRow(`SELECT id, pid, started_at, first_seen, last_seen, restart_source, restart_reason FROM instances WHERE pid = ? AND started_at = ?`, pid, startedAt).
+		Scan(&inst.ID, &inst.PID, &inst.StartedAt, &inst.FirstSeen, &inst.LastSeen, &inst.RestartSource, &inst.RestartReason)
 	if err == nil {
 		if _, err := s.DB.Exec(`UPDATE instances SET last_seen = ? WHERE id = ?`, now, inst.ID); err != nil {
 			return inst, false, fmt.Errorf("update instance last_seen: %w", err)
@@ -217,7 +287,7 @@ func (s *Store) RecordInstance(pid int, startedAt, now int64) (Instance, bool, e
 	}
 	source := ""
 	if prior > 0 {
-		source = "observed"
+		source = SourceExternal
 	}
 	res, err := s.DB.Exec(`INSERT INTO instances(pid, started_at, first_seen, last_seen, restart_source) VALUES(?, ?, ?, ?, ?)`, pid, startedAt, now, now, source)
 	if err != nil {
@@ -227,9 +297,11 @@ func (s *Store) RecordInstance(pid int, startedAt, now int64) (Instance, bool, e
 	return Instance{ID: id, PID: pid, StartedAt: startedAt, FirstSeen: now, LastSeen: now, RestartSource: source}, prior > 0, nil
 }
 
-// MarkRestartSource labels an instance as caused by `stalewatch restart`. Idempotent.
-func (s *Store) MarkRestartSource(pid int, startedAt int64, source string) error {
-	_, err := s.DB.Exec(`UPDATE instances SET restart_source = ? WHERE pid = ? AND started_at = ? AND restart_source != ''`, source, pid, startedAt)
+// MarkRestartSource labels a restart instance with its cause (SourceManual or
+// SourceAuto) and reason. The first instance ever seen (source ”) is left alone.
+// Idempotent.
+func (s *Store) MarkRestartSource(pid int, startedAt int64, source, reason string) error {
+	_, err := s.DB.Exec(`UPDATE instances SET restart_source = ?, restart_reason = ? WHERE pid = ? AND started_at = ? AND restart_source != ''`, source, reason, pid, startedAt)
 	if err != nil {
 		return fmt.Errorf("mark restart source: %w", err)
 	}
@@ -247,7 +319,7 @@ func (s *Store) LatestInstance() (*Instance, error) {
 
 // Instances returns every instance, oldest first.
 func (s *Store) Instances() ([]Instance, error) {
-	rows, err := s.DB.Query(`SELECT id, pid, started_at, first_seen, last_seen, restart_source FROM instances ORDER BY started_at, id`)
+	rows, err := s.DB.Query(`SELECT id, pid, started_at, first_seen, last_seen, restart_source, restart_reason FROM instances ORDER BY started_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("list instances: %w", err)
 	}
@@ -255,7 +327,7 @@ func (s *Store) Instances() ([]Instance, error) {
 	var out []Instance
 	for rows.Next() {
 		var i Instance
-		if err := rows.Scan(&i.ID, &i.PID, &i.StartedAt, &i.FirstSeen, &i.LastSeen, &i.RestartSource); err != nil {
+		if err := rows.Scan(&i.ID, &i.PID, &i.StartedAt, &i.FirstSeen, &i.LastSeen, &i.RestartSource, &i.RestartReason); err != nil {
 			return nil, fmt.Errorf("scan instance: %w", err)
 		}
 		out = append(out, i)
@@ -656,6 +728,9 @@ func (s *Store) Prune(cutoff time.Time) error {
 		{`DELETE FROM client_rows WHERE dump_id IN (SELECT id FROM client_dumps WHERE logged_at_ms < ? AND id != (SELECT MAX(id) FROM client_dumps))`, c * 1000},
 		{`DELETE FROM client_dumps WHERE logged_at_ms < ? AND id != (SELECT MAX(id) FROM client_dumps)`, c * 1000},
 		{`DELETE FROM processes WHERE last_seen < ?`, c},
+		{`DELETE FROM probes WHERE probed_at < ?`, c},
+		{`DELETE FROM table_too_large WHERE logged_at_ms < ?`, c * 1000},
+		{`DELETE FROM canary_streams WHERE closed_at != 0 AND closed_at < ?`, c},
 	}
 	for _, st := range stmts {
 		if _, err := s.DB.Exec(st.q, st.arg); err != nil {

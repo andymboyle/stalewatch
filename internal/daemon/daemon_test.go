@@ -3,10 +3,13 @@ package daemon
 import (
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/probe"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
 
@@ -26,5 +29,80 @@ func TestRaiseAlertNotifiesOncePerInstance(t *testing.T) {
 	raiseAlert(st, logger, notify, 2, AlertMemory, now, "a2", "b")
 	if len(sent) != 3 || sent[0] != "a" || sent[1] != "r" || sent[2] != "a2" {
 		t.Errorf("sent = %v", sent)
+	}
+}
+
+// switchWatcher is a fake FSEvents stream: it sees an expected file once the file
+// exists on disk, unless deaf is set.
+type switchWatcher struct {
+	dir      string
+	deaf     *bool
+	expected map[string]bool
+	closed   bool
+}
+
+func (w *switchWatcher) Expect(name string) { w.expected[name] = true }
+func (w *switchWatcher) Forget(name string) { delete(w.expected, name) }
+func (w *switchWatcher) Close()             { w.closed = true }
+func (w *switchWatcher) SeenAt(name string) (time.Time, bool) {
+	if *w.deaf || !w.expected[name] {
+		return time.Time{}, false
+	}
+	if _, err := os.Stat(filepath.Join(w.dir, name)); err != nil {
+		return time.Time{}, false
+	}
+	return time.Now(), true
+}
+
+// TestProbeCycleReopensDeafCanary runs the daemon's probe step with fake streams:
+// a healthy cycle, then the canary goes deaf while new streams still work, which
+// must be recorded and must re-open the canary under the current instance.
+func TestProbeCycleReopensDeafCanary(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.OpenWriter(filepath.Join(dir, "stalewatch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	cfg := config.Default()
+	cfg.ProbeTimeoutSeconds = 1
+	paths := config.Paths{ProbeDir: filepath.Join(dir, "probe")}
+
+	canaryDeaf := false
+	never := false
+	var opened []*switchWatcher
+	state := &pollState{openStream: func(d string) (probe.Watcher, error) {
+		deaf := &never
+		if len(opened) == 0 {
+			deaf = &canaryDeaf // the first stream opened is the canary
+		}
+		w := &switchWatcher{dir: d, deaf: deaf, expected: map[string]bool{}}
+		opened = append(opened, w)
+		return w, nil
+	}}
+	inst := store.Instance{ID: 1, PID: 4242, StartedAt: 1000}
+
+	if n := runProbes(st, cfg, paths, logger, state, inst, false, time.Unix(2000, 0)); n != 0 {
+		t.Fatalf("failures after healthy cycle = %d", n)
+	}
+	firstCanary := state.canaryID
+	canaryDeaf = true
+	runProbes(st, cfg, paths, logger, state, inst, true, time.Unix(2030, 0)) // restart forces a probe
+	if state.canaryID == firstCanary || state.canary == nil {
+		t.Fatalf("canary not re-opened: id %d", state.canaryID)
+	}
+	streams, _ := st.CanaryStreams()
+	if len(streams) != 2 || streams[0].ClosedAt == 0 || streams[1].Reason != CanaryReasonDeaf || streams[1].FseventsdPID != 4242 {
+		t.Fatalf("canary streams = %+v", streams)
+	}
+	canaryRows, _ := st.RecentProbes(probe.KindCanary, 10)
+	if len(canaryRows) != 2 || canaryRows[0].OK || canaryRows[0].CanaryID != firstCanary || !canaryRows[1].OK {
+		t.Fatalf("canary rows = %+v", canaryRows)
+	}
+	// Not due again 30 s later: no new rows.
+	runProbes(st, cfg, paths, logger, state, inst, false, time.Unix(2060, 0))
+	if rows, _ := st.RecentProbes(probe.KindFresh, 10); len(rows) != 2 {
+		t.Errorf("probe ran before its interval: %d fresh rows", len(rows))
 	}
 }

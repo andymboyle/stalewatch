@@ -27,7 +27,9 @@ type HistoryReport struct {
 }
 
 // HistoryInstance is one observed fseventsd process. IsRestart is false for the
-// first instance stalewatch ever saw (its cause is unknown).
+// first instance stalewatch ever saw (its cause is unknown). RestartSource is
+// manual (`stalewatch restart`), auto (the daemon's unattended restart) or
+// external (anything else: a crash, a reboot, someone else's killall).
 type HistoryInstance struct {
 	PID           int    `json:"pid"`
 	StartedAt     string `json:"started_at"`
@@ -35,6 +37,7 @@ type HistoryInstance struct {
 	LastSeen      string `json:"last_seen"`
 	IsRestart     bool   `json:"is_restart"`
 	RestartSource string `json:"restart_source"`
+	RestartReason string `json:"restart_reason"`
 }
 
 // BuildHistory gathers the series for the last windowHours (state records use
@@ -49,7 +52,7 @@ func BuildHistory(st *store.Store, live Live, windowHours int) (HistoryReport, e
 	for _, i := range instances {
 		r.Instances = append(r.Instances, HistoryInstance{PID: i.PID, StartedAt: time.Unix(i.StartedAt, 0).Format(time.RFC3339),
 			FirstSeen: time.Unix(i.FirstSeen, 0).Format(time.RFC3339), LastSeen: time.Unix(i.LastSeen, 0).Format(time.RFC3339),
-			IsRestart: i.RestartSource != "", RestartSource: i.RestartSource})
+			IsRestart: i.RestartSource != "", RestartSource: i.RestartSource, RestartReason: i.RestartReason})
 	}
 	if pids, err := st.LogDaemonPIDs(); err != nil {
 		return r, err
@@ -76,7 +79,10 @@ func RenderHistory(w io.Writer, r HistoryReport) {
 	for _, i := range r.Instances {
 		kind := "first seen (cause unknown)"
 		if i.IsRestart {
-			kind = "RESTART via " + i.RestartSource
+			kind = "RESTART, source " + i.RestartSource
+			if i.RestartReason != "" {
+				kind += ": " + i.RestartReason
+			}
 		}
 		fmt.Fprintf(w, "  pid %-7d started %s  seen %s .. %s  %s\n", i.PID, shortTime(i.StartedAt), shortTime(i.FirstSeen), shortTime(i.LastSeen), kind)
 	}

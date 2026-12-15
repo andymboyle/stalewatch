@@ -4,16 +4,22 @@
 // logged and the remaining steps still run:
 //  1. instance  - pgrep/ps for fseventsd; a new (pid, start time) is a restart.
 //  2. memory    - `top` footprint sample (on its own slower interval).
-//  3. state log - `log show` for state records (slower interval; 7-day backfill on
-//     the first ever run; overlapping windows deduplicated by record timestamp).
+//  3. state log - `log show` for state records and "event table has grown too
+//     large" warnings (slower interval; 7-day backfill on the first ever run;
+//     overlapping windows deduplicated by record timestamp).
 //  4. processes - one ps call; new matching processes get command line + cwd +
 //     git worktree.
 //  5. markers   - restart requests written by `stalewatch restart` label instances.
-//  6. alerts    - at most one notification per (fseventsd instance, kind).
-//  7. prune     - hourly retention cleanup.
+//  6. probes    - FSEvents delivery probes (fresh stream + long-lived canary) on
+//     their own interval, and right after a restart; see internal/probe.
+//  7. alerts    - at most one notification per (fseventsd instance, kind).
+//  8. auto      - optional unattended restart (off by default); see
+//     internal/autorestart.
+//  9. prune     - hourly retention cleanup.
 //
-// Timing state that must survive a daemon restart (last log query) lives in the
-// meta table; everything else is kept in the pollState struct passed explicitly.
+// Timing state that must survive a daemon restart (last log query, last
+// auto-restart attempt) lives in the meta table; everything else, including the
+// open canary stream, is kept in the pollState struct passed explicitly.
 package daemon
 
 import (
@@ -31,33 +37,49 @@ import (
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/format"
 	"github.com/andymboyle/stalewatch/internal/fseventsd"
+	"github.com/andymboyle/stalewatch/internal/probe"
 	"github.com/andymboyle/stalewatch/internal/procs"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // Alert kinds stored in the alerts table.
 const (
-	AlertRestart     = "restart"
-	AlertMemory      = "memory_threshold"
-	AlertStringTable = "string_table_threshold"
+	AlertRestart            = "restart"
+	AlertMemory             = "memory_threshold"
+	AlertStringTable        = "string_table_threshold"
+	AlertTableTooLarge      = "table_too_large"
+	AlertProbeFailures      = "probe_failures"
+	AlertAutoRestart        = "auto_restart"         // claimed on the NEW instance an auto-restart created
+	AlertAutoRestartBlocked = "auto_restart_blocked" // wanted to restart but the helper is missing
+	AlertAutoRestartFailed  = "auto_restart_failed"  // sudo -n killall or the wait for a new pid failed
 )
 
 // RestartMarker is one JSON line appended by `stalewatch restart` after it sees the new
-// fseventsd instance. The daemon uses it to label that instance.
+// fseventsd instance. The daemon uses it to label that instance (source manual).
 type RestartMarker struct {
-	RequestedAt  int64 `json:"requested_at_unix"`
-	OldPID       int   `json:"old_pid"`
-	NewPID       int   `json:"new_pid"`
-	NewStartedAt int64 `json:"new_started_at_unix"`
+	RequestedAt  int64  `json:"requested_at_unix"`
+	OldPID       int    `json:"old_pid"`
+	NewPID       int    `json:"new_pid"`
+	NewStartedAt int64  `json:"new_started_at_unix"`
+	Reason       string `json:"reason"`
 }
 
 // Notifier shows a user notification. Real runs use Osascript; tests pass a fake.
 type Notifier func(title, body string) error
 
-// pollState carries in-memory timing between polls.
+// pollState carries in-memory state between polls.
 type pollState struct {
 	lastMemoryAt time.Time
 	lastPruneAt  time.Time
+	lastProbeAt  time.Time
+	// probeSoon forces a probe on the next poll (set after an auto-restart).
+	probeSoon bool
+	// openStream opens FSEvents watchers; probe.OpenStream in real runs.
+	openStream probe.OpenFunc
+	// canary is the long-lived stream (nil until opened or if opening failed) and
+	// canaryID its canary_streams row.
+	canary   probe.Watcher
+	canaryID int64
 }
 
 // Run acquires the single-writer lock and polls until SIGINT/SIGTERM.
@@ -87,8 +109,13 @@ func Run(cfg config.Config, paths config.Paths, logger *slog.Logger) error {
 	if err := st.SetMeta(store.MetaDaemonStartedAt, strconv.FormatInt(now.Unix(), 10)); err != nil {
 		return err
 	}
+	// Canary rows left open by a previous daemon process died with it.
+	if err := st.CloseOpenCanaryStreams(now.Unix()); err != nil {
+		return err
+	}
 	logger.Info("daemon started", "pid", os.Getpid(), "db", paths.DBPath, "poll_interval_s", cfg.PollIntervalSeconds,
-		"memory_interval_s", cfg.MemorySampleIntervalSeconds, "log_query_interval_s", cfg.LogQueryIntervalSeconds)
+		"memory_interval_s", cfg.MemorySampleIntervalSeconds, "log_query_interval_s", cfg.LogQueryIntervalSeconds,
+		"probe_interval_s", cfg.ProbeIntervalSeconds, "auto_restart_enabled", cfg.AutoRestart.Enabled)
 
 	notify := Notifier(Osascript)
 	if !cfg.NotificationsEnabled {
@@ -100,7 +127,8 @@ func Run(cfg config.Config, paths config.Paths, logger *slog.Logger) error {
 	ticker := time.NewTicker(time.Duration(cfg.PollIntervalSeconds) * time.Second)
 	defer ticker.Stop()
 
-	state := &pollState{}
+	state := &pollState{openStream: probe.OpenStream}
+	defer closeCanary(st, logger, state, "daemon stopping")
 	pollOnce(st, cfg, paths, logger, notify, state, time.Now())
 	for {
 		select {
@@ -141,6 +169,10 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 
 	// 3. state log.
 	maxStringTable := queryStateLog(st, cfg, logger, inst, now)
+	tooLarge, err := st.CountTableTooLarge(inst.PID, inst.StartedAt*1000)
+	if err != nil {
+		logger.Error("count table_too_large failed", "err", err.Error())
+	}
 
 	// 4. processes.
 	tracked := scanProcesses(st, cfg, logger, now)
@@ -148,7 +180,10 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 	// 5. restart markers.
 	applyRestartMarkers(st, paths, logger)
 
-	// 6. alerts.
+	// 6. probes.
+	probeFailures := runProbes(st, cfg, paths, logger, state, inst, isRestart, now)
+
+	// 7. alerts.
 	staleCount := 0
 	for _, p := range tracked {
 		if p.StartedAt < inst.StartedAt {
@@ -170,8 +205,21 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 			"fseventsd string table growing",
 			fmt.Sprintf("string_table_count %d (threshold %d): the leak is likely under way. Consider: stalewatch restart", maxStringTable, cfg.StringTableAlertCount))
 	}
+	if tooLarge > 0 {
+		raiseAlert(st, logger, notify, inst.ID, AlertTableTooLarge, now,
+			"fseventsd event table too large",
+			fmt.Sprintf("fseventsd pid %d logged \"event table has grown too large\" (%d times). Consider: stalewatch restart", inst.PID, tooLarge))
+	}
+	if probeFailures >= cfg.ProbeFailureAlertCount {
+		raiseAlert(st, logger, notify, inst.ID, AlertProbeFailures, now,
+			"fseventsd is not delivering file events",
+			fmt.Sprintf("%d consecutive delivery probes got no event within %ds. Consider: stalewatch restart", probeFailures, cfg.ProbeTimeoutSeconds))
+	}
 
-	// 7. prune.
+	// 8. optional unattended restart.
+	maybeAutoRestart(st, cfg, logger, notify, state, inst, live, footprint, tooLarge, probeFailures, now)
+
+	// 9. prune.
 	if state.lastPruneAt.IsZero() || now.Sub(state.lastPruneAt) >= time.Hour {
 		cutoff := now.AddDate(0, 0, -cfg.RetentionDays)
 		if err := st.Prune(cutoff); err != nil {
@@ -201,9 +249,10 @@ func sampleMemory(st *store.Store, logger *slog.Logger, inst store.Instance, now
 	return m.FootprintBytes
 }
 
-// queryStateLog runs `log show` when due and stores new records. It returns the
-// largest string_table_count among newly stored records from the current
-// instance, or -1 when there is none.
+// queryStateLog runs `log show` when due and stores new records (state records
+// and "event table has grown too large" warnings). It returns the largest
+// string_table_count among newly stored records from the current instance, or -1
+// when there is none.
 func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst store.Instance, now time.Time) int64 {
 	lastStr, err := st.GetMeta(store.MetaLastLogQueryAt)
 	if err != nil {
@@ -266,10 +315,23 @@ func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst
 			newDumps++
 		}
 	}
+	newTooLarge := 0
+	for _, w := range parsed.TooLarge {
+		inserted, err := st.InsertTableTooLarge(store.TableTooLarge{LoggedAtMs: w.LoggedAt.UnixMilli(), DaemonPID: w.DaemonPID, Message: w.Message})
+		if err != nil {
+			logger.Error("store table_too_large failed", "err", err.Error())
+			continue
+		}
+		if inserted {
+			newTooLarge++
+			logger.Warn("fseventsd event table too large", "daemon_pid", w.DaemonPID, "logged_at", w.LoggedAt.Format(time.RFC3339), "message", w.Message)
+		}
+	}
 	_ = st.SetMeta(store.MetaLastLogQueryAt, strconv.FormatInt(now.Unix(), 10))
 	_ = st.SetMeta(store.MetaLastLogQueryMs, strconv.FormatInt(elapsed.Milliseconds(), 10))
 	logger.Info("log query done", "start", start.Format(time.RFC3339), "duration_ms", elapsed.Milliseconds(), "cpu_ms", cpu.Milliseconds(),
-		"globals_seen", len(parsed.Globals), "dumps_seen", len(parsed.Dumps), "globals_new", newGlobals, "dumps_new", newDumps)
+		"globals_seen", len(parsed.Globals), "dumps_seen", len(parsed.Dumps), "globals_new", newGlobals, "dumps_new", newDumps,
+		"too_large_seen", len(parsed.TooLarge), "too_large_new", newTooLarge)
 	return maxStringTable
 }
 
@@ -387,7 +449,11 @@ func applyRestartMarkers(st *store.Store, paths config.Paths, logger *slog.Logge
 			logger.Warn("bad restart marker line", "err", err.Error())
 			continue
 		}
-		if err := st.MarkRestartSource(m.NewPID, m.NewStartedAt, "stalewatch restart"); err != nil {
+		reason := m.Reason
+		if reason == "" {
+			reason = "stalewatch restart"
+		}
+		if err := st.MarkRestartSource(m.NewPID, m.NewStartedAt, store.SourceManual, reason); err != nil {
 			logger.Error("apply restart marker failed", "err", err.Error())
 		}
 	}
