@@ -39,17 +39,54 @@ sudo -n -l /usr/bin/killall fseventsd     # succeeds only if the rule is active
 
 Remove it: `stalewatch uninstall-helper`, or `sudo rm /etc/sudoers.d/stalewatch`.
 
+## Commands you declare are run (services)
+
+If you declare `services` in the config, stalewatch runs their `restart` and
+`verify` commands: after `stalewatch restart --bounce`, on `stalewatch services
+bounce`, and after an automatic restart only if `auto_restart.bounce_services`
+is true (off by default). They are your commands, run as you (stalewatch refuses
+to run them as root) through `/bin/sh -c`, in the service's `dir` (default your
+home directory), with a fixed minimal environment (`HOME`, `USER`, `LOGNAME`,
+`SHELL=/bin/sh`, a standard `PATH`, `TMPDIR`, `LANG`, `STALEWATCH_SERVICE`,
+`STALEWATCH_BOUNCE`); nothing from the daemon's or your terminal's environment
+is passed on. Each command has a timeout (default 60 s). Anyone who can edit
+`~/.config/stalewatch/config.json` can therefore make stalewatch run a command
+as you, which is no more than they could already do with your shell startup
+files; keep the file writable only by you. `stalewatch services check`
+validates the declarations without running anything. No services are declared
+by default.
+
+## The compatibility harness restarts fseventsd
+
+`python3 compat/run.py` (a separate script, not part of the daemon) runs `sudo
+killall fseventsd` once, after printing what it is about to do and asking you to
+type `yes`; sudo asks for your password itself. `--no-restart` makes it wait for
+you to restart fseventsd yourself instead. It installs its JavaScript test
+libraries into a cache directory (default `~/Library/Caches/stalewatch-compat`),
+never globally, and its results file contains no user names or home paths.
+`compat/native_repro.sh` likewise asks before running `sudo killall fseventsd`.
+
 ## What data is stored, and where
 
 Everything stays on your Mac. stalewatch makes no network connections.
 
 | Path | Contents |
 | --- | --- |
-| `~/Library/Application Support/stalewatch/stalewatch.db` | SQLite database: fseventsd pids, start times and memory samples; fseventsd state records copied from the unified log (including the paths FSEvents clients watch); command lines (truncated to `max_cmdline_chars`, default 300), working directories, git worktree roots and terminals (ttys) of your tracked processes; probe results; alerts sent |
+| `~/Library/Application Support/stalewatch/stalewatch.db` | SQLite database: fseventsd pids, start times and memory samples; fseventsd state records copied from the unified log (including the paths FSEvents clients watch); command lines (truncated to `max_cmdline_chars`, default 300), working directories, git worktree roots and terminals (ttys) of your tracked processes; probe results; alerts sent; churn counts (see below); service bounce outcomes (exit status and the last part of each command's output) |
 | `~/Library/Application Support/stalewatch/hook-state/` | which notes the Claude Code hook already said, per session |
 | `~/Library/Application Support/stalewatch/probe/` | empty scratch files written by the delivery probe |
+| `~/Library/Application Support/stalewatch/restart-requests.jsonl`, `service-outcomes.jsonl` | records handed from the CLI to the daemon (restart requests, service bounce outcomes) |
 | `~/.config/stalewatch/config.json` | settings |
 | `~/Library/Logs/stalewatch/` | JSON logs of the daemon, hook and status line |
+
+Churn attribution (`churn.enabled`, on by default) watches the configured roots
+(default your home directory, excluding `~/Library` and `~/.Trash`) with one
+FSEvents stream. It stores, per 5-minute interval, directory paths (the bucket,
+such as a git worktree or a top-level directory under a root, and the name of a
+heavy subtree such as `node_modules` or `.git`) with counts of paths created,
+removed, renamed and modified. It does not store individual file names below
+those directories and never reads file contents. Turn it off with
+`"churn": {"enabled": false}`.
 
 Records older than `retention_days` (default 30) are pruned. Command lines can
 contain secrets if you pass secrets as command-line arguments. Files are created

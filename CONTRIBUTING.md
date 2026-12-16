@@ -35,9 +35,23 @@ HOME=/tmp/sw-home ./bin/stalewatch doctor
 - Deterministic, table-driven, about observable behaviour.
 - No test may run real system tools (`sudo`, `killall`, `launchctl`, `top`,
   `log`, `ps`), touch the real home directory or open real FSEvents streams.
-  Commands go through an injected runner; paths come from `t.TempDir()`.
+  Commands go through an injected runner, FSEvents streams through an injected
+  opener (see `internal/daemon/churn_test.go`); paths come from `t.TempDir()`.
+  The one exception is opt-in: `STALEWATCH_REAL_FSEVENTS=1 go test
+  ./internal/probe` probes the real fseventsd.
 - Fixtures (captured `log show`, `top`, `ps` output, settings files) must be
   sanitised before they are committed: replace user names with `user`, home
   directories with `/Users/user`, project and company names with generic ones
   (`project`, `project.feature-branch`), and remove host names, serial numbers,
   email addresses and tokens.
+
+## Compatibility results
+
+`python3 compat/run.py` measures which file watchers survive an fseventsd
+restart on your Mac (it asks before restarting fseventsd) and writes a results
+file to `compat/results/`. Commit that file and regenerate the table with
+`python3 compat/table.py`, which rewrites `docs/COMPATIBILITY.md`; do not edit
+that page by hand. `internal/classify` maps runtimes to expected behaviour from
+those results: when new results change a verdict, update its `Rules` table in
+the same change. `sh compat/native_repro.sh` is the minimal C reproduction of
+the scheduling difference, for upstream bug reports.
