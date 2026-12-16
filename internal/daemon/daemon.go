@@ -13,7 +13,8 @@
 //  6. probes    - FSEvents delivery probes (fresh stream + long-lived canary) on
 //     their own interval, and right after a restart; see internal/probe.
 //  7. churn     - flush the churn aggregate every churn.interval_seconds; after a
-//     restart, re-open the churn stream and record the gap (churn.go).
+//     restart, re-open the churn stream and record the gap; store whether the
+//     stream is listening in meta churn_stream_* for doctor (churn.go).
 //  8. services  - ingest service bounce outcomes written by the CLI (services.go).
 //  9. alerts    - at most one notification per (fseventsd instance, kind).
 //  10. auto     - optional unattended restart (off by default), deferred while the
@@ -231,6 +232,7 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 		reopenChurnIfDown(st, cfg, logger, state.churn, now)
 	}
 	maybeFlushChurn(st, cfg, logger, state.churn, now)
+	recordChurnStreamMeta(st, logger, state.churn)
 
 	// 8. service bounce outcomes from the CLI.
 	ingestServiceOutcomes(st, paths, logger)

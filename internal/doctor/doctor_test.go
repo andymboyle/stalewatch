@@ -88,6 +88,9 @@ func (w *world) install(t *testing.T) {
 	_, err = st.InsertGlobalState(store.GlobalState{LoggedAtMs: (now.Unix() - 3600) * 1000, DaemonPID: 312, StringTableCount: 2030})
 	mustNil(t, err)
 	mustNil(t, st.InsertProbe(store.ProbeRow{ProbedAt: now.Unix() - 100, Kind: "fresh", OK: true, LatencyMs: 30, FseventsdPID: 312}))
+	mustNil(t, st.SetMeta(store.MetaChurnStreamState, "open"))
+	mustNil(t, st.SetMeta(store.MetaChurnStreamSince, strconv.FormatInt(now.Unix()-900, 10)))
+	mustNil(t, st.InsertChurnInterval(store.ChurnInterval{StartedAt: now.Unix() - 400, EndedAt: now.Unix() - 100, Events: 42}, nil))
 }
 
 func mustNil(t *testing.T, err error) {
@@ -115,11 +118,46 @@ func TestDoctor(t *testing.T) {
 		{"nothing installed", func(t *testing.T, w *world) {}, map[string]string{
 			"macOS": Pass, "daemon installed": Fail, "daemon loaded": Fail, "database": Fail, "daemon fresh": Fail,
 			"fseventsd": Pass, "state log": Warn, "delivery probe": Warn, "auto-restart": Pass, "Claude Code": Pass, "config": Warn,
+			"churn": Warn, "services": Pass,
 		}, 1},
 		{"healthy", func(t *testing.T, w *world) { w.install(t) }, map[string]string{
 			"macOS": Pass, "daemon installed": Pass, "daemon loaded": Pass, "database": Pass, "daemon fresh": Pass,
 			"fseventsd": Pass, "state log": Pass, "delivery probe": Pass, "auto-restart": Pass, "Claude Code": Pass, "config": Pass,
+			"churn": Pass, "services": Pass,
 		}, 0},
+		{"churn stream down", func(t *testing.T, w *world) {
+			w.install(t)
+			st, err := store.OpenWriter(w.env.Paths.DBPath)
+			mustNil(t, err)
+			mustNil(t, st.SetMeta(store.MetaChurnStreamState, "down"))
+			mustNil(t, st.SetMeta(store.MetaChurnStreamReason, "churn stream open failed"))
+			st.Close()
+		}, map[string]string{"churn": Fail}, 1},
+		{"churn stream just opened, first interval not due", func(t *testing.T, w *world) {
+			w.install(t)
+			st, err := store.OpenWriter(w.env.Paths.DBPath)
+			mustNil(t, err)
+			mustNil(t, st.SetMeta(store.MetaChurnStreamSince, strconv.FormatInt(now.Unix()-30, 10)))
+			st.Close()
+		}, map[string]string{"churn": Pass}, 0},
+		{"churn intervals late", func(t *testing.T, w *world) {
+			w.install(t)
+			st, err := store.OpenWriter(w.env.Paths.DBPath)
+			mustNil(t, err)
+			mustNil(t, st.SetMeta(store.MetaChurnStreamSince, strconv.FormatInt(now.Unix()-7200, 10)))
+			_, err = st.DB.Exec(`DELETE FROM churn_intervals`)
+			mustNil(t, err)
+			mustNil(t, st.InsertChurnInterval(store.ChurnInterval{StartedAt: now.Unix() - 7200, EndedAt: now.Unix() - 6900, Events: 5}, nil))
+			st.Close()
+		}, map[string]string{"churn": Warn}, 0},
+		{"services: one with a missing directory", func(t *testing.T, w *world) {
+			w.install(t)
+			mustNil(t, os.WriteFile(w.env.Paths.ConfigPath, []byte(`{"services": [{"name": "api", "dir": "/nonexistent/stalewatch-test", "restart": "true", "match": "api"}]}`), 0o644))
+		}, map[string]string{"config": Pass, "services": Fail}, 1},
+		{"services: valid", func(t *testing.T, w *world) {
+			w.install(t)
+			mustNil(t, os.WriteFile(w.env.Paths.ConfigPath, []byte(`{"services": [{"name": "api", "dir": "~", "restart": "true"}]}`), 0o644))
+		}, map[string]string{"config": Pass, "services": Pass}, 0},
 		{"untested macOS and loaded elsewhere", func(t *testing.T, w *world) {
 			w.install(t)
 			w.sys.macOS = "15.1"

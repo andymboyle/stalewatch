@@ -73,6 +73,15 @@ const (
 	MetaAutoPendingBusy    = "auto_restart_pending_busy"
 )
 
+// Meta keys describing the daemon's churn stream, rewritten every poll so
+// readers (doctor) can tell whether it is listening: state is "open", "down" or
+// "disabled"; since is the unix time the state began; reason explains "down".
+const (
+	MetaChurnStreamState  = "churn_stream_state"
+	MetaChurnStreamSince  = "churn_stream_since"
+	MetaChurnStreamReason = "churn_stream_reason"
+)
+
 // ---------- churn ----------
 
 // ChurnInterval is a row of churn_intervals.

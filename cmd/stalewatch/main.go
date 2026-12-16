@@ -67,39 +67,87 @@ import (
 	"github.com/andymboyle/stalewatch/internal/version"
 )
 
-const usage = `stalewatch - fseventsd registry and restart coordinator
+// usage is the top-level help. Every command and flag is listed here; each
+// command's own --help (newFlagSet) prints the same synopsis plus its flags.
+const usage = `stalewatch - fseventsd registry and restart coordinator for macOS
 
-Usage:
-  stalewatch status [--json] [--pid N]   fseventsd health; is pid N possibly affected? (exit 0 ok, 1 stale/alert, 2 error)
-  stalewatch stale [--json]              tracked processes that started before the current fseventsd
-  stalewatch clients [--json]            latest FSEvents client dump from the unified log
-  stalewatch history [--json] [--hours N]  restarts, memory and string-table series
-  stalewatch doctor [--json]             read-only self-check: what works, what does not, how to fix it
-  stalewatch restart [--bounce] [--dry-run]  confirm, sudo killall fseventsd, print what to bounce;
-                                         --bounce runs the declared services after; --dry-run changes nothing
-  stalewatch churn [--since 24h] [--top N] [--json]  directories creating the most new paths
-  stalewatch services [--json]           declared services and their last bounce outcome
-  stalewatch services check              validate the declarations without running anything
-  stalewatch services bounce             run the declared services now, judged against the current
-                                         fseventsd instance (never restarts fseventsd)
-  stalewatch daemon                      run the poll loop in the foreground (launchd runs this)
-  stalewatch install [--bin-dir D] [--link-dir D] [--skip-launchctl]
+Usage: stalewatch <command> [flags]
+       stalewatch <command> --help      the command's flags
+
+Views (read-only; --json prints machine-readable output):
+  status [--json] [--pid N]              fseventsd health and a verdict; --pid N: is process N affected?
+                                         exit 0 ok, 1 possibly stale or alert, 2 error
+  stale [--json]                         tracked processes started before the current fseventsd, each
+                                         expected deaf, survives or unknown from its runtime
+  clients [--json]                       latest FSEvents client dump from the unified log
+  history [--json] [--hours N]           restarts, memory and string-table series (default 48 hours)
+  churn [--json] [--since D] [--top N]   directories creating the most new paths (default 24h, top 10)
+  services [--json]                      declared services and their last bounce outcome
+  doctor [--json]                        self-check, one line per check with its fix; exit 1 on a failure
+
+Actions:
+  restart [--bounce] [--dry-run]         confirm, sudo killall fseventsd, list what to restart;
+                                         --bounce then runs the declared services
+  services check                         validate the service declarations; runs nothing
+  services bounce                        run the declared services now; never restarts fseventsd
+
+Setup:
+  install [--bin-dir D] [--link-dir D] [--skip-launchctl]
                                          install and load the LaunchAgent (creates the config)
-  stalewatch uninstall [--purge] [--bin-dir D] [--link-dir D] [--skip-launchctl]
-                                         unload and remove it; --purge also deletes data, config and logs
-  stalewatch install-helper              install /etc/sudoers.d/stalewatch (only killall fseventsd, no password)
-  stalewatch uninstall-helper            remove it
-  stalewatch setup claude-code [--remove] [--dry-run] [--force] [--no-statusline]
+  uninstall [--purge] [--bin-dir D] [--link-dir D] [--skip-launchctl]
+                                         unload and remove it; --purge also deletes data, config, logs
+  install-helper                         add /etc/sudoers.d/stalewatch: only killall fseventsd, no password
+  uninstall-helper                       remove it
+  setup claude-code [--remove] [--dry-run] [--force] [--no-statusline]
                                          add (or remove) the hook and status line in ~/.claude/settings.json
-  stalewatch config check [--json]       validate config.json and print the effective config
-  stalewatch hook [--explain]            Claude Code hook (SessionStart, UserPromptSubmit): JSON on stdin,
-                                         prints context only when something is new; --explain shows it now
-  stalewatch statusline                  Claude Code status line: one short line, e.g. "fsev 5.1MB ok"
-  stalewatch version                     version, commit and build date
+  config check [--json]                  validate config.json and print the effective config
+  version                                version, commit and build date
+
+Run by launchd or Claude Code:
+  daemon                                 the poll loop, in the foreground
+  hook [--explain]                       SessionStart/UserPromptSubmit hook: JSON on stdin, prints context
+                                         only when something is new; --explain prints it now
+  statusline                             one short status line, e.g. "fsev 5.1MB ok"
 
 Environment:
-  STALEWATCH_SESSION_PID=<pid>           hook/statusline: treat pid as the Claude Code session (testing)
+  STALEWATCH_SESSION_PID=<pid>           hook, statusline: treat pid as the Claude Code session (testing)
 `
+
+// newFlagSet returns a flag set whose --help prints "Usage: stalewatch
+// <synopsis>", a one-line summary and the flags, in the same style for every
+// command. Errors and help go to stderr.
+func newFlagSet(name, synopsis, summary string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.Usage = func() {
+		out := fs.Output()
+		fmt.Fprintf(out, "Usage: stalewatch %s\n\n%s\n", synopsis, summary)
+		hasFlags := false
+		fs.VisitAll(func(*flag.Flag) { hasFlags = true })
+		if hasFlags {
+			fmt.Fprintln(out, "\nFlags:")
+			fs.PrintDefaults()
+		}
+	}
+	return fs
+}
+
+// parseArgs parses args into fs and refuses positional arguments. ok is false
+// when the caller should return code: 0 after --help (already printed), 2 for a
+// bad flag or argument.
+func parseArgs(fs *flag.FlagSet, args []string) (code int, ok bool) {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, false
+		}
+		return 2, false
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(fs.Output(), "stalewatch: unexpected argument %q\n", fs.Arg(0))
+		fs.Usage()
+		return 2, false
+	}
+	return 0, true
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -121,52 +169,72 @@ func run(cmd string, args []string) int {
 	case "hook":
 		return runHook(paths, args)
 	case "statusline":
-		return runStatusline(paths)
+		return runStatusline(paths, args)
 	}
 
 	switch cmd {
 	case "daemon":
+		fs := newFlagSet("daemon", "daemon", "Run the poll loop in the foreground (launchd runs this; see install).")
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
+		}
 		return runDaemon(paths)
 	case "status":
-		fs := flag.NewFlagSet("status", flag.ContinueOnError)
+		fs := newFlagSet("status", "status [--json] [--pid N]",
+			"fseventsd health and a verdict. Exit 0 ok, 1 possibly stale or an alert, 2 error.")
 		asJSON := fs.Bool("json", false, "print JSON")
-		pid := fs.Int("pid", 0, "also judge whether this pid is possibly affected")
-		if err := fs.Parse(args); err != nil {
-			return 2
+		pid := fs.Int("pid", 0, "also judge whether process `N` is possibly affected")
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
 		}
 		return runStatus(paths, *asJSON, *pid)
-	case "stale", "clients", "history":
-		fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	case "stale", "clients":
+		summary := "Tracked processes that started before the current fseventsd, grouped by terminal and git\nworktree, each expected deaf, survives or unknown from its runtime."
+		if cmd == "clients" {
+			summary = "The latest FSEvents client dump fseventsd logged: who watches what, how many events are queued."
+		}
+		fs := newFlagSet(cmd, cmd+" [--json]", summary)
 		asJSON := fs.Bool("json", false, "print JSON")
-		hours := fs.Int("hours", 48, "history window for the memory series")
-		if err := fs.Parse(args); err != nil {
-			return 2
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
+		}
+		return runView(cmd, paths, *asJSON, 0)
+	case "history":
+		fs := newFlagSet("history", "history [--json] [--hours N]",
+			"Observed fseventsd restarts with their cause, and the memory and string_table_count series.")
+		asJSON := fs.Bool("json", false, "print JSON")
+		hours := fs.Int("hours", 48, "window for the memory series, in hours (`N`)")
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
 		}
 		return runView(cmd, paths, *asJSON, *hours)
 	case "doctor":
-		fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+		fs := newFlagSet("doctor", "doctor [--json]",
+			"Read-only self-check, one line per check with its fix. Exit 0 when nothing failed, 1 otherwise.")
 		asJSON := fs.Bool("json", false, "print JSON")
-		if err := fs.Parse(args); err != nil {
-			return 2
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
 		}
 		return runDoctor(paths, *asJSON)
 	case "churn":
-		fs := flag.NewFlagSet("churn", flag.ContinueOnError)
+		fs := newFlagSet("churn", "churn [--json] [--since D] [--top N]",
+			"Directories creating the most new paths (churn attribution), from the daemon's churn stream.")
 		asJSON := fs.Bool("json", false, "print JSON")
-		since := fs.Duration("since", 24*time.Hour, "window, e.g. 1h, 24h")
-		top := fs.Int("top", 10, "number of buckets to show")
-		if err := fs.Parse(args); err != nil {
-			return 2
+		since := fs.Duration("since", 24*time.Hour, "window to report (`D`), a duration such as 1h or 24h")
+		top := fs.Int("top", 10, "number of directories to show (`N`)")
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
 		}
 		return runChurn(paths, *asJSON, *since, *top)
 	case "services":
 		return runServices(paths, args)
 	case "restart":
-		fs := flag.NewFlagSet("restart", flag.ContinueOnError)
-		bounce := fs.Bool("bounce", false, "bounce the declared services after the restart")
+		fs := newFlagSet("restart", "restart [--bounce] [--dry-run]",
+			"Confirm, run sudo killall fseventsd, wait for the new instance and list what to restart.")
+		bounce := fs.Bool("bounce", false, "run the declared services after the restart")
 		dryRun := fs.Bool("dry-run", false, "show what would be affected, busy and bounced; restart nothing")
-		if err := fs.Parse(args); err != nil {
-			return 2
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
 		}
 		// An invalid config must not block a restart; the defaults (no services,
 		// default busy patterns) are used instead and the problem is shown.
@@ -185,6 +253,11 @@ func run(cmd string, args []string) int {
 	case "install", "uninstall":
 		return runInstall(cmd, paths, args)
 	case "install-helper":
+		fs := newFlagSet("install-helper", "install-helper",
+			"Install /etc/sudoers.d/stalewatch, allowing only /usr/bin/killall fseventsd without a password\n(asks for confirmation and your password once). See SECURITY.md.")
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
+		}
 		u, err := user.Current()
 		if err != nil {
 			return fail(err)
@@ -199,6 +272,10 @@ func run(cmd string, args []string) int {
 		}
 		return 0
 	case "uninstall-helper":
+		fs := newFlagSet("uninstall-helper", "uninstall-helper", "Remove /etc/sudoers.d/stalewatch (asks for confirmation).")
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
+		}
 		err := helper.Uninstall(helper.IsTerminal(os.Stdin), os.Stdin, os.Stdout, helper.ExecRunner)
 		if errors.Is(err, helper.ErrAborted) {
 			fmt.Fprintln(os.Stdout, err)
@@ -213,6 +290,10 @@ func run(cmd string, args []string) int {
 	case "config":
 		return runConfig(paths, args)
 	case "version", "--version":
+		fs := newFlagSet("version", "version", "Print version, commit and build date.")
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
+		}
 		fmt.Println(version.String())
 		return 0
 	case "help", "-h", "--help":
@@ -251,13 +332,22 @@ func runInstall(cmd string, paths config.Paths, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	binDir := fs.String("bin-dir", filepath.Join(home, ".local", "bin"), "directory for the binary copy (ignored for a Homebrew install)")
-	linkDir := fs.String("link-dir", "", "optional directory on PATH for a symlink to the copy")
-	skip := fs.Bool("skip-launchctl", false, "do not load or unload the LaunchAgent")
-	purge := fs.Bool("purge", false, "uninstall only: also delete the database, config, logs and hook state")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	synopsis, summary := "install [--bin-dir D] [--link-dir D] [--skip-launchctl]",
+		"Copy the binary, create the config and install and load the LaunchAgent. Needs no root."
+	if cmd == "uninstall" {
+		synopsis, summary = "uninstall [--purge] [--bin-dir D] [--link-dir D] [--skip-launchctl]",
+			"Unload and remove the LaunchAgent and the binary copy; data is kept unless --purge."
+	}
+	fs := newFlagSet(cmd, synopsis, summary)
+	binDir := fs.String("bin-dir", filepath.Join(home, ".local", "bin"), "directory (`D`) for the binary copy (ignored for a Homebrew install)")
+	linkDir := fs.String("link-dir", "", "optional directory (`D`) on PATH for a symlink to the copy")
+	skip := fs.Bool("skip-launchctl", false, "write or remove the files without loading or unloading the LaunchAgent")
+	var purge *bool
+	if cmd == "uninstall" {
+		purge = fs.Bool("purge", false, "also delete the database, config, logs and hook state")
+	}
+	if code, ok := parseArgs(fs, args); !ok {
+		return code
 	}
 	self, err := selfPath()
 	if err != nil {
@@ -287,17 +377,18 @@ func runInstall(cmd string, paths config.Paths, args []string) int {
 // is the one the LaunchAgent runs (launchd.BinaryLocation) when it exists, else
 // the running binary.
 func runSetup(args []string) int {
-	if len(args) == 0 || args[0] != "claude-code" {
-		fmt.Fprintf(os.Stderr, "stalewatch: usage: stalewatch setup claude-code [--remove] [--dry-run] [--force] [--no-statusline]\n")
-		return 2
-	}
-	fs := flag.NewFlagSet("setup claude-code", flag.ContinueOnError)
+	fs := newFlagSet("setup claude-code", "setup claude-code [--remove] [--dry-run] [--force] [--no-statusline]",
+		"Add (or remove) stalewatch's hook and status line in ~/.claude/settings.json, keeping everything else.")
 	remove := fs.Bool("remove", false, "remove stalewatch's hook and status line")
 	dryRun := fs.Bool("dry-run", false, "print the change as a diff and write nothing")
 	force := fs.Bool("force", false, "replace an existing status line that is not stalewatch's")
 	noStatus := fs.Bool("no-statusline", false, "add only the hooks")
-	if err := fs.Parse(args[1:]); err != nil {
+	if len(args) == 0 || args[0] != "claude-code" {
+		fs.Usage()
 		return 2
+	}
+	if code, ok := parseArgs(fs, args[1:]); !ok {
+		return code
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -332,14 +423,15 @@ func runSetup(args []string) int {
 // runConfig handles `config check`: exit 0 and the effective config when
 // valid, exit 1 and the reason when not (nothing is created or changed).
 func runConfig(paths config.Paths, args []string) int {
+	fs := newFlagSet("config check", "config check [--json]",
+		"Validate config.json (unknown keys are errors) and print the effective config. Exit 1 when invalid.")
+	asJSON := fs.Bool("json", false, "print JSON")
 	if len(args) == 0 || args[0] != "check" {
-		fmt.Fprintf(os.Stderr, "stalewatch: usage: stalewatch config check [--json]\n")
+		fs.Usage()
 		return 2
 	}
-	fs := flag.NewFlagSet("config check", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "print JSON")
-	if err := fs.Parse(args[1:]); err != nil {
-		return 2
+	if code, ok := parseArgs(fs, args[1:]); !ok {
+		return code
 	}
 	cfg, err := config.Check(paths.ConfigPath)
 	valid := err == nil || errors.Is(err, config.ErrNoConfigFile)
@@ -406,10 +498,15 @@ func sessionPIDOverride() int {
 // runHook builds the hook's environment from the real system. Hook output and
 // state live beside the daemon's files; the hook never writes the database.
 func runHook(paths config.Paths, args []string) int {
-	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
+	fs := newFlagSet("hook", "hook [--explain]",
+		"Claude Code hook (SessionStart, UserPromptSubmit): reads the hook JSON on stdin and prints context\nonly when something is new for this session. Always exits 0.")
 	fs.SetOutput(io.Discard)
 	explain := fs.Bool("explain", false, "print what the hook would say now for this shell's session, ignoring once-only state")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		fs.SetOutput(os.Stderr)
+		fs.Usage()
+		return 0
+	} else if err != nil {
 		session.AppendLog(filepath.Join(paths.LogDir, "hook.log"), map[string]any{"command": "hook", "error": "bad flags: " + err.Error()})
 		return 0
 	}
@@ -431,7 +528,17 @@ func runHook(paths config.Paths, args []string) int {
 	return hook.Run(os.Stdin, os.Stdout, env)
 }
 
-func runStatusline(paths config.Paths) int {
+// runStatusline prints the status line. Like hook it never fails: unknown flags
+// are ignored; only --help prints usage (to stderr).
+func runStatusline(paths config.Paths, args []string) int {
+	fs := newFlagSet("statusline", "statusline",
+		"Claude Code status line: one short line such as \"fsev 5.1MB ok\". Always exits 0.")
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		fs.SetOutput(os.Stderr)
+		fs.Usage()
+		return 0
+	}
 	env := statusline.Env{
 		Paths:      paths,
 		LogPath:    filepath.Join(paths.LogDir, "statusline.log"),
@@ -574,6 +681,11 @@ func runChurn(paths config.Paths, asJSON bool, since time.Duration, top int) int
 // no services at all, silently).
 func runServices(paths config.Paths, args []string) int {
 	if len(args) > 0 && args[0] == "check" {
+		fs := newFlagSet("services check", "services check",
+			"Validate the service declarations in config.json without running anything. Exit 1 on a problem.")
+		if code, ok := parseArgs(fs, args[1:]); !ok {
+			return code
+		}
 		cfg, err := config.Check(paths.ConfigPath)
 		if err != nil {
 			fmt.Printf("config invalid: %v\n", err)
@@ -594,8 +706,13 @@ func runServices(paths config.Paths, args []string) int {
 		}
 		return 0
 	}
-	cfg, problem := config.LoadWithFallback(paths.ConfigPath, "")
 	if len(args) > 0 && args[0] == "bounce" {
+		fs := newFlagSet("services bounce", "services bounce",
+			"Run the declared services' restart (and verify) commands now, judged against the current\nfseventsd instance. Never restarts fseventsd.")
+		if code, ok := parseArgs(fs, args[1:]); !ok {
+			return code
+		}
+		cfg, problem := config.LoadWithFallback(paths.ConfigPath, "")
 		if problem != nil {
 			return fail(problem)
 		}
@@ -604,11 +721,13 @@ func runServices(paths config.Paths, args []string) int {
 		}
 		return 0
 	}
-	fs := flag.NewFlagSet("services", flag.ContinueOnError)
+	fs := newFlagSet("services", "services [--json] | services check | services bounce",
+		"Declared services (commands run after a restart to bring deaf watchers back) and their last bounce outcome.")
 	asJSON := fs.Bool("json", false, "print JSON")
-	if err := fs.Parse(args); err != nil {
-		return 2
+	if code, ok := parseArgs(fs, args); !ok {
+		return code
 	}
+	cfg, problem := config.LoadWithFallback(paths.ConfigPath, "")
 	if problem != nil {
 		fmt.Fprintf(os.Stderr, "stalewatch: warning: %v; listing the default (empty) services\n", problem)
 	}

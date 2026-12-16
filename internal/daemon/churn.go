@@ -20,6 +20,7 @@ package daemon
 import (
 	"log/slog"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -61,6 +62,8 @@ type churnState struct {
 	roots     []string
 	exclude   []string
 	lastFlush time.Time
+	// openedAt is when the current stream was opened (0 while down).
+	openedAt int64
 	// downSince is when the stream stopped listening (0 when it is open); the
 	// next successful open records the gap from then.
 	downSince  int64
@@ -100,7 +103,7 @@ func openChurnStream(cfg config.Config, logger *slog.Logger, cs *churnState, now
 		}
 		return false
 	}
-	cs.stream = s
+	cs.stream, cs.openedAt = s, now.Unix()
 	go func() {
 		for ev := range s.Events() {
 			cs.mu.Lock()
@@ -122,7 +125,7 @@ func restartChurn(st *store.Store, cfg config.Config, logger *slog.Logger, cs *c
 	flushChurn(st, logger, cs, now)
 	if cs.stream != nil {
 		cs.stream.Close()
-		cs.stream = nil
+		cs.stream, cs.openedAt = nil, 0
 	}
 	if cs.downSince == 0 || instStartedAt < cs.downSince {
 		cs.downSince, cs.downReason = instStartedAt, "fseventsd restarted; churn stream re-opened"
@@ -144,6 +147,28 @@ func reopenChurnIfDown(st *store.Store, cfg config.Config, logger *slog.Logger, 
 	logger.Warn("churn gap recorded", "from", time.Unix(cs.downSince, 0).Format(time.RFC3339), "to", now.Format(time.RFC3339),
 		"seconds", now.Unix()-cs.downSince, "reason", cs.downReason)
 	cs.downSince, cs.downReason = 0, ""
+}
+
+// recordChurnStreamMeta stores whether the churn stream is listening (meta
+// churn_stream_*), once per poll, for doctor. Only changed values are written.
+func recordChurnStreamMeta(st *store.Store, logger *slog.Logger, cs *churnState) {
+	state, since, reason := "disabled", int64(0), ""
+	switch {
+	case cs == nil:
+	case cs.stream != nil:
+		state, since = "open", cs.openedAt
+	default:
+		state, since, reason = "down", cs.downSince, cs.downReason
+	}
+	values := map[string]string{store.MetaChurnStreamState: state, store.MetaChurnStreamSince: strconv.FormatInt(since, 10), store.MetaChurnStreamReason: reason}
+	for k, v := range values {
+		if old, _ := st.GetMeta(k); old == v {
+			continue
+		}
+		if err := st.SetMeta(k, v); err != nil {
+			logger.Error("store churn stream state failed", "key", k, "err", err.Error())
+		}
+	}
 }
 
 // maybeFlushChurn flushes when the interval has elapsed.

@@ -124,7 +124,15 @@ func TestChurnAcrossFabricatedRestart(t *testing.T) {
 				if gaps, _ := st.ChurnGapsSince(0); len(gaps) != 0 {
 					t.Fatalf("gap recorded before the stream re-opened: %+v", gaps)
 				}
+				recordChurnStreamMeta(st, logger, cs)
+				if got, _ := st.GetMeta(store.MetaChurnStreamState); got != "down" {
+					t.Fatalf("churn_stream_state = %q while down", got)
+				}
 				reopenChurnIfDown(st, cfg, logger, cs, time.Unix(2_090, 0)) // the next poll
+			}
+			recordChurnStreamMeta(st, logger, cs)
+			if got, _ := st.GetMeta(store.MetaChurnStreamState); got != "open" {
+				t.Fatalf("churn_stream_state = %q after re-open", got)
 			}
 			if len(opener.opened) != c.wantOpenings || cs.stream == nil {
 				t.Fatalf("streams opened %d, want %d (stream %v)", len(opener.opened), c.wantOpenings, cs.stream)

@@ -8,7 +8,9 @@
 // Env, so tests fabricate all of it. Doctor never writes anything: the
 // database is opened read-only, the config file is validated with
 // config.Check (which does not create it), and the only commands it runs are
-// sw_vers, launchctl print, pgrep and top.
+// sw_vers, launchctl print, pgrep and top. Declared services are validated
+// (services.Check), never run; the churn stream is judged from what the daemon
+// stored.
 //
 // Exit code: 0 when nothing failed (warnings allowed), 1 when a check failed.
 package doctor
@@ -29,6 +31,7 @@ import (
 	"github.com/andymboyle/stalewatch/internal/fseventsd"
 	"github.com/andymboyle/stalewatch/internal/launchd"
 	"github.com/andymboyle/stalewatch/internal/probe"
+	"github.com/andymboyle/stalewatch/internal/services"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
 
@@ -100,6 +103,12 @@ func Run(env Env) Report {
 			Check{Name: "state log", Status: Warn, Detail: "skipped: no database"},
 			Check{Name: "delivery probe", Status: Warn, Detail: "skipped: no database"})
 	}
+	if st != nil {
+		r.Checks = append(r.Checks, checkChurn(st, cfg, env))
+	} else {
+		r.Checks = append(r.Checks, Check{Name: "churn", Status: Warn, Detail: "skipped: no database"})
+	}
+	r.Checks = append(r.Checks, checkServices(cfg, cfgCheck, env))
 	r.Checks = append(r.Checks, checkHelper(cfg, env), checkClaude(env), cfgCheck)
 	if st != nil {
 		if c, ok := checkDaemonConfig(st, env.UID); ok {
@@ -318,6 +327,81 @@ func checkProbe(st *store.Store, cfg config.Config, env Env) Check {
 		return c
 	}
 	c.Status, c.Detail = Pass, fmt.Sprintf("last probe %s delivered in %d ms", ago(env.Now, p.ProbedAt), p.LatencyMs)
+	return c
+}
+
+// checkChurn judges the churn stream from what the daemon stored: whether it
+// says the stream is open (meta churn_stream_*, rewritten every poll) and
+// whether churn intervals are being stored on schedule.
+func checkChurn(st *store.Store, cfg config.Config, env Env) Check {
+	c := Check{Name: "churn"}
+	if !cfg.Churn.Enabled {
+		c.Status, c.Detail = Pass, "disabled (churn.enabled is false)"
+		return c
+	}
+	state, _ := st.GetMeta(store.MetaChurnStreamState)
+	since := metaUnix(st, store.MetaChurnStreamSince)
+	reason, _ := st.GetMeta(store.MetaChurnStreamReason)
+	interval := int64(cfg.Churn.IntervalSeconds)
+	switch state {
+	case "":
+		c.Status, c.Detail, c.Fix = Warn, "the daemon has not reported a churn stream yet", "wait a minute; a daemon older than this binary does not report it (reinstall with stalewatch install)"
+		return c
+	case "disabled":
+		c.Status, c.Detail, c.Fix = Warn, "enabled in config, but the running daemon has churn off", "restart the daemon: launchctl kickstart -k gui/"+strconv.Itoa(env.UID)+"/"+launchd.Label
+		return c
+	case "down":
+		c.Status, c.Detail, c.Fix = Fail, "churn stream down since "+ago(env.Now, since)+": "+reason, "the daemon retries every poll; see "+env.Paths.LogPath
+		return c
+	}
+	sum, err := st.ChurnSummarySince(since)
+	if err != nil {
+		c.Status, c.Detail = Fail, err.Error()
+		return c
+	}
+	// Allow one interval plus a few polls of slack before calling it late.
+	late := interval + 3*int64(cfg.PollIntervalSeconds)
+	switch {
+	case sum.Intervals == 0 && env.Now.Unix()-since <= late:
+		c.Status, c.Detail = Pass, fmt.Sprintf("stream open since %s; first interval due within %s", ago(env.Now, since), format.HumanDuration(time.Duration(interval)*time.Second))
+	case sum.Intervals == 0:
+		c.Status, c.Detail, c.Fix = Warn, "stream open since "+ago(env.Now, since)+", but no churn interval stored since", "see "+env.Paths.LogPath
+	case env.Now.Unix()-sum.LastAt > late:
+		c.Status, c.Detail, c.Fix = Warn, "stream open, but the last churn interval was stored "+ago(env.Now, sum.LastAt), "see "+env.Paths.LogPath
+	default:
+		c.Status, c.Detail = Pass, fmt.Sprintf("stream open since %s; %d intervals stored since, last %s (%d events)", ago(env.Now, since), sum.Intervals, ago(env.Now, sum.LastAt), sum.Events)
+	}
+	return c
+}
+
+// checkServices validates the declared services without running anything
+// (services.Check: each directory exists; a missing match pattern is a note).
+func checkServices(cfg config.Config, cfgCheck Check, env Env) Check {
+	c := Check{Name: "services"}
+	if cfgCheck.Status == Fail {
+		c.Status, c.Detail = Warn, "skipped: config invalid (see the config line)"
+		return c
+	}
+	if len(cfg.Services) == 0 {
+		c.Status, c.Detail = Pass, "none declared (optional: services in config.json, see stalewatch services check)"
+		return c
+	}
+	var problems, notes []string
+	for _, p := range services.Check(cfg.Services, env.Home) {
+		if strings.Contains(p, "note:") {
+			notes = append(notes, p)
+		} else {
+			problems = append(problems, p)
+		}
+	}
+	if len(problems) > 0 {
+		c.Status, c.Detail, c.Fix = Fail, strings.Join(problems, "; "), "fix the declarations, then run: stalewatch services check"
+		return c
+	}
+	c.Status, c.Detail = Pass, fmt.Sprintf("%d declared, all valid", len(cfg.Services))
+	if len(notes) > 0 {
+		c.Detail += "; " + strings.Join(notes, "; ")
+	}
 	return c
 }
 
