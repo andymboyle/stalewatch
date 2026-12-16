@@ -6,9 +6,15 @@
 //
 // Why re-open after a restart: a stream that predates an fseventsd restart may
 // be deaf (that is the bug stalewatch tracks), so the daemon never trusts it
-// across one. Events between the new fseventsd starting and the re-open are not
-// seen; that window is stored in churn_gaps so `stalewatch churn` can say so
-// rather than silently under-count.
+// across one. The churn stream is delivered on a private dispatch queue (see
+// internal/churn/stream_darwin.go), the scheduling that survived every measured
+// restart in docs/COMPATIBILITY.md, but that is one macOS version's behaviour,
+// so it is re-opened anyway. Events between the new fseventsd starting and the
+// re-open are not seen; that window is stored in churn_gaps so `stalewatch
+// churn` can say so rather than silently under-count.
+//
+// The stream is reached only through churnStream and a churnOpenFunc held in
+// churnState, so tests can fabricate a restart with fake streams.
 package daemon
 
 import (
@@ -23,12 +29,35 @@ import (
 	"github.com/andymboyle/stalewatch/internal/store"
 )
 
+// churnStream is what the daemon needs from an open churn stream; *churn.Stream
+// in real runs.
+type churnStream interface {
+	Events() <-chan churn.Event
+	TakeDropped() int64
+	Close()
+}
+
+// churnOpenFunc opens a churn stream; openRealChurnStream in real runs.
+type churnOpenFunc func(roots, exclude []string, latencySeconds float64, queueSize int) (churnStream, error)
+
+// openRealChurnStream opens the FSEvents churn stream. It exists so a failed
+// open returns a nil interface rather than a non-nil interface holding a nil
+// *churn.Stream.
+func openRealChurnStream(roots, exclude []string, latencySeconds float64, queueSize int) (churnStream, error) {
+	s, err := churn.Open(roots, exclude, latencySeconds, queueSize)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
 // churnState is the daemon's churn stream plus its aggregator. mu guards agg,
 // which the feeder goroutine writes and flushChurn reads.
 type churnState struct {
 	mu        sync.Mutex
 	agg       *churn.Aggregator
-	stream    *churn.Stream
+	open      churnOpenFunc
+	stream    churnStream
 	roots     []string
 	exclude   []string
 	lastFlush time.Time
@@ -38,15 +67,16 @@ type churnState struct {
 	downReason string
 }
 
-// startChurn builds the aggregator and opens the stream. Returns nil when churn
-// is disabled. An open failure leaves the stream nil; reopenChurnIfDown retries.
-func startChurn(cfg config.Config, logger *slog.Logger, now time.Time) *churnState {
+// startChurn builds the aggregator and opens the stream with open. Returns nil
+// when churn is disabled. An open failure leaves the stream nil;
+// reopenChurnIfDown retries on every poll.
+func startChurn(cfg config.Config, logger *slog.Logger, now time.Time, open churnOpenFunc) *churnState {
 	if !cfg.Churn.Enabled {
 		logger.Info("churn attribution disabled (churn.enabled is false)")
 		return nil
 	}
 	home, _ := os.UserHomeDir()
-	cs := &churnState{lastFlush: now}
+	cs := &churnState{lastFlush: now, open: open}
 	for _, r := range cfg.Churn.Roots {
 		cs.roots = append(cs.roots, config.ExpandHome(r, home))
 	}
@@ -62,7 +92,7 @@ func startChurn(cfg config.Config, logger *slog.Logger, now time.Time) *churnSta
 // openChurnStream opens the stream and starts its feeder goroutine. On failure
 // it marks the stream down (keeping an earlier downSince).
 func openChurnStream(cfg config.Config, logger *slog.Logger, cs *churnState, now time.Time) bool {
-	s, err := churn.Open(cs.roots, cs.exclude, cfg.Churn.LatencySeconds, cfg.Churn.QueueSize)
+	s, err := cs.open(cs.roots, cs.exclude, cfg.Churn.LatencySeconds, cfg.Churn.QueueSize)
 	if err != nil {
 		logger.Error("open churn stream failed", "err", err.Error(), "roots", cs.roots)
 		if cs.downSince == 0 {

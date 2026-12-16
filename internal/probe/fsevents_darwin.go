@@ -6,6 +6,17 @@
 //
 // Shape: OpenStream starts one stream on a directory with file-level events and
 // no coalescing delay, delivered on a private serial dispatch queue (no run loop).
+//
+// Scheduling and fseventsd restarts: the daemon keeps one of these open for hours
+// (the canary), in a long-running process, which is exactly the kind of stream
+// that can go deaf when fseventsd restarts. docs/COMPATIBILITY.md measured on
+// macOS 14.6 that streams scheduled on a secondary thread's CFRunLoop go
+// permanently deaf, while streams delivered on a dispatch queue survive even
+// when the main thread never services the main queue (the
+// native-fsevents-dispatch-nomain row, which is this shape: the Go runtime never
+// runs a CFRunLoop or dispatch_main). So the dispatch queue below is deliberate;
+// do not move it to FSEventStreamScheduleWithRunLoop. The daemon still re-opens
+// the canary after every restart (internal/daemon/probes.go probeCycle).
 // The C callback hands each event path to goStreamEvent, which looks the Stream up
 // by id in a package registry (a missing id, e.g. a callback racing Close, is
 // ignored rather than panicking as a stale cgo.Handle would) and records the time it first saw each *expected* basename.

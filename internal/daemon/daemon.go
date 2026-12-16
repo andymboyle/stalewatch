@@ -89,10 +89,13 @@ type pollState struct {
 	probeSoon bool
 	// openStream opens FSEvents watchers; probe.OpenStream in real runs.
 	openStream probe.OpenFunc
-	// canary is the long-lived stream (nil until opened or if opening failed) and
-	// canaryID its canary_streams row.
-	canary   probe.Watcher
-	canaryID int64
+	// canary is the long-lived stream (nil until opened or if opening failed),
+	// canaryID its canary_streams row and canaryInstStartedAt the start time of
+	// the fseventsd instance it was opened under (probeCycle replaces a canary
+	// from an earlier instance).
+	canary              probe.Watcher
+	canaryID            int64
+	canaryInstStartedAt int64
 	// lastFootprint is the newest footprint sample of the current fseventsd
 	// instance (-1 when none yet). Auto-restart decisions use it on every poll,
 	// not only on sampling polls, so a deferred memory trigger stays armed.
@@ -156,7 +159,7 @@ func Run(paths config.Paths, logger *slog.Logger) error {
 	defer ticker.Stop()
 
 	state := &pollState{openStream: probe.OpenStream, lastFootprint: -1}
-	state.churn = startChurn(cfg, logger, time.Now())
+	state.churn = startChurn(cfg, logger, time.Now(), openRealChurnStream)
 	defer stopChurn(st, logger, state.churn)
 	defer closeCanary(st, logger, state, "daemon stopping")
 	pollOnce(st, cfg, paths, logger, notify, state, time.Now())

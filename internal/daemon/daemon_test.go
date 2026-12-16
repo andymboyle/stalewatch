@@ -158,3 +158,47 @@ func TestConfigFallbackAndCheck(t *testing.T) {
 		t.Fatalf("after fix: config_error=%q sent=%v", got, sent)
 	}
 }
+
+// TestProbeCycleReplacesCanaryFromEarlierInstance: a canary opened under an
+// earlier fseventsd instance is probed once under the new instance (that row is
+// the cross-restart observation and keeps the old canary id) and then replaced
+// by a canary opened under the new instance, even though it still heard the
+// event. Later cycles keep the new canary.
+func TestProbeCycleReplacesCanaryFromEarlierInstance(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.OpenWriter(filepath.Join(dir, "stalewatch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	cfg := config.Default()
+	cfg.ProbeTimeoutSeconds = 1
+	paths := config.Paths{ProbeDir: filepath.Join(dir, "probe")}
+	never := false
+	state := &pollState{openStream: func(d string) (probe.Watcher, error) {
+		return &switchWatcher{dir: d, deaf: &never, expected: map[string]bool{}}, nil
+	}}
+	before := store.Instance{ID: 1, PID: 80936, StartedAt: 1000}
+	after := store.Instance{ID: 2, PID: 65672, StartedAt: 2040}
+
+	runProbes(st, cfg, paths, logger, state, before, false, time.Unix(2000, 0))
+	first := state.canaryID
+	runProbes(st, cfg, paths, logger, state, after, true, time.Unix(2060, 0))
+	second := state.canaryID
+	if second == first || state.canaryInstStartedAt != after.StartedAt {
+		t.Fatalf("canary not replaced after restart: id %d -> %d, inst %d", first, second, state.canaryInstStartedAt)
+	}
+	streams, _ := st.CanaryStreams()
+	if len(streams) != 2 || streams[0].ClosedAt == 0 || streams[1].Reason != CanaryReasonRestart || streams[1].FseventsdPID != after.PID {
+		t.Fatalf("canary streams = %+v", streams)
+	}
+	rows, _ := st.RecentProbes(probe.KindCanary, 10)
+	if len(rows) != 2 || rows[0].CanaryID != first || !rows[0].OK || rows[0].FseventsdPID != after.PID {
+		t.Fatalf("the post-restart probe must be the old canary's: %+v", rows)
+	}
+	runProbes(st, cfg, paths, logger, state, after, false, time.Unix(2060+int64(cfg.ProbeIntervalSeconds), 0))
+	if state.canaryID != second {
+		t.Fatalf("canary replaced again without a restart: %d -> %d", second, state.canaryID)
+	}
+}

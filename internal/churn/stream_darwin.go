@@ -8,10 +8,16 @@
 // full channel drops the event and counts the drop (the interval is then marked
 // overflowed, its counts a lower bound) rather than waiting.
 //
-// Why the daemon re-opens this stream after an fseventsd restart: streams held by
-// long-lived processes can go deaf when fseventsd restarts (alive, no events, no
-// error), which is the whole problem stalewatch exists for. The daemon closes and
-// re-opens it whenever it detects a new fseventsd instance, and records the gap.
+// Scheduling and fseventsd restarts: this stream lives for the whole life of the
+// daemon, the kind of stream that can go deaf when fseventsd restarts (alive, no
+// events, no error), which is the whole problem stalewatch exists for.
+// docs/COMPATIBILITY.md measured on macOS 14.6 that streams scheduled on a
+// secondary thread's CFRunLoop go deaf while streams delivered on a dispatch
+// queue survive, also when the main thread never services the main queue (the
+// Go runtime never does). So it is delivered on a private serial dispatch queue
+// (churnStart below), never a run loop. Because that survival is one measured
+// macOS version, the daemon also closes and re-opens the stream whenever it
+// detects a new fseventsd instance, and records the gap (internal/daemon/churn.go).
 package churn
 
 /*

@@ -26,6 +26,11 @@ const (
 	CanaryReasonStart = "daemon_start"
 	CanaryReasonDeaf  = "reopened_deaf"
 	CanaryReasonRetry = "retry_after_open_failure"
+	// CanaryReasonRestart: the canary was opened under an earlier fseventsd
+	// instance; after its first probe under the new instance (which records the
+	// cross-restart observation) it is replaced, defensively, whatever that probe
+	// showed. See probeCycle.
+	CanaryReasonRestart = "reopened_after_restart"
 )
 
 // runProbes runs one probe cycle when due (interval elapsed, a restart was just
@@ -44,7 +49,16 @@ func runProbes(st *store.Store, cfg config.Config, paths config.Paths, logger *s
 }
 
 // probeCycle opens the canary if needed, runs the cycle, stores both results and
-// re-opens a deaf canary.
+// re-opens the canary when it is deaf or when it predates the current fseventsd
+// instance.
+//
+// The canary must not be trusted across a restart even though its scheduling
+// (a dispatch queue; see internal/probe/fsevents_darwin.go) is the shape that
+// survived every measured restart (docs/COMPATIBILITY.md): that survival is a
+// measurement on one macOS version, not a guarantee. So the first cycle under a
+// new instance probes the old canary (recording what it observed across the
+// restart, the evidence status reports) and then replaces it with a stream opened
+// under the new instance.
 func probeCycle(st *store.Store, cfg config.Config, paths config.Paths, logger *slog.Logger, state *pollState, inst store.Instance, now time.Time) {
 	if state.canary == nil {
 		reason := CanaryReasonStart
@@ -76,6 +90,13 @@ func probeCycle(st *store.Store, cfg config.Config, paths config.Paths, logger *
 		logger.Warn("canary stream deaf while a fresh stream works; re-opening it", "canary_id", state.canaryID, "fseventsd_pid", inst.PID)
 		closeCanary(st, logger, state, "deaf")
 		openCanary(st, paths, logger, state, inst, CanaryReasonDeaf, now)
+		return
+	}
+	if state.canary != nil && state.canaryInstStartedAt < inst.StartedAt {
+		logger.Info("canary stream predates the current fseventsd; re-opening it after recording its cross-restart probe",
+			"canary_id", state.canaryID, "canary_ok", c.Canary != nil && c.Canary.OK, "fseventsd_pid", inst.PID)
+		closeCanary(st, logger, state, "fseventsd restarted")
+		openCanary(st, paths, logger, state, inst, CanaryReasonRestart, now)
 	}
 }
 
@@ -91,7 +112,7 @@ func openCanary(st *store.Store, paths config.Paths, logger *slog.Logger, state 
 	if err != nil {
 		logger.Error("record canary stream failed", "err", err.Error())
 	}
-	state.canary, state.canaryID = w, id
+	state.canary, state.canaryID, state.canaryInstStartedAt = w, id, inst.StartedAt
 	logger.Info("canary stream opened", "canary_id", id, "reason", reason, "fseventsd_pid", inst.PID)
 }
 
