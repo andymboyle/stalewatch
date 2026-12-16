@@ -8,6 +8,7 @@
 //	restart            internal/restart  confirmed `sudo killall fseventsd` + checklist,
 //	                                     busy check, optional service bounce
 //	churn              internal/report   which directories create the most new paths
+//	leak               internal/leak     tests the leak hypothesis (new paths vs watchers)
 //	services           internal/report,  declared services: list, check, bounce
 //	                   internal/services
 //	install/uninstall  internal/launchd  per-user LaunchAgent (and --purge)
@@ -58,6 +59,7 @@ import (
 	"github.com/andymboyle/stalewatch/internal/helper"
 	"github.com/andymboyle/stalewatch/internal/hook"
 	"github.com/andymboyle/stalewatch/internal/launchd"
+	"github.com/andymboyle/stalewatch/internal/leak"
 	"github.com/andymboyle/stalewatch/internal/report"
 	"github.com/andymboyle/stalewatch/internal/restart"
 	"github.com/andymboyle/stalewatch/internal/services"
@@ -82,6 +84,8 @@ Views (read-only; --json prints machine-readable output):
   clients [--json]                       latest FSEvents client dump from the unified log
   history [--json] [--hours N]           restarts, memory and string-table series (default 48 hours)
   churn [--json] [--since D] [--top N]   directories creating the most new paths (default 24h, top 10)
+  leak [--json] [--since D]              does fseventsd grow with new paths or with watchers? supports,
+                                         contradicts or not enough data yet (default 7d; see leak --help)
   services [--json]                      declared services and their last bounce outcome
   doctor [--json]                        self-check, one line per check with its fix; exit 1 on a failure
 
@@ -226,6 +230,33 @@ func run(cmd string, args []string) int {
 			return code
 		}
 		return runChurn(paths, *asJSON, *since, *top)
+	case "leak":
+		// Read-only test of the leak hypothesis; all logic is in internal/leak.
+		fs := newFlagSet("leak", "leak [--json] [--since D]", leak.HelpSummary)
+		asJSON := fs.Bool("json", false, "print JSON")
+		sinceFlag := fs.String("since", "7d", "window to analyse (`D`): days such as 7d, or a duration such as 48h")
+		if code, ok := parseArgs(fs, args); !ok {
+			return code
+		}
+		since, err := leak.ParseSince(*sinceFlag)
+		if err != nil {
+			return failView("leak", *asJSON, err)
+		}
+		st, err := store.OpenReader(paths.DBPath)
+		if err != nil {
+			return failView("leak", *asJSON, err)
+		}
+		defer st.Close()
+		r, err := leak.Build(st, time.Now(), since)
+		if err != nil {
+			return failView("leak", *asJSON, err)
+		}
+		if *asJSON {
+			printJSON(os.Stdout, r)
+		} else {
+			leak.Render(os.Stdout, r)
+		}
+		return 0
 	case "services":
 		return runServices(paths, args)
 	case "restart":
