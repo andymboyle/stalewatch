@@ -130,7 +130,7 @@ func TestCanaryAcrossRestart(t *testing.T) {
 		{"canary closed before restart is ignored", []CanaryStreamInfo{{ID: 1, FseventsdStartedAt: 100, ClosedAt: 500}}, nil, CanaryNoRestart},
 	}
 	for _, c := range cases {
-		if got := CanaryAcrossRestart(c.canaries, c.probes, restart); got != c.want {
+		if got := CanaryAcrossRestart(c.canaries, c.probes, restart).Code; got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
 	}

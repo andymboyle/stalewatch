@@ -160,9 +160,11 @@ func ConsecutiveFailures(okNewestFirst []bool) int {
 	return n
 }
 
-// Canary observations across the most recent fseventsd restart.
+// Canary observations across the restart that created the current fseventsd
+// instance. "Current" matters: status shows this next to the current canary, so
+// the observation always names which canary and which restart it refers to.
 const (
-	CanaryNoRestart = "no_restart"     // no canary predates the current fseventsd instance
+	CanaryNoRestart = "no_restart"     // no canary was open when the current fseventsd instance started
 	CanaryKept      = "kept_receiving" // a pre-restart canary saw a probe after the restart
 	CanaryDeafened  = "stopped"        // a pre-restart canary missed a probe after the restart
 	CanaryPending   = "pending"        // a pre-restart canary exists but has not been probed since
@@ -171,6 +173,7 @@ const (
 // CanaryStreamInfo is the subset of a canary_streams row the observation needs.
 type CanaryStreamInfo struct {
 	ID                 int64
+	OpenedAt           int64
 	FseventsdStartedAt int64 // start time of the fseventsd instance the canary was opened under
 	ClosedAt           int64 // 0 while open (or when its daemon died without closing it)
 }
@@ -182,11 +185,23 @@ type CanaryProbeInfo struct {
 	OK       bool
 }
 
+// CanaryObservation is what one canary showed across one restart. Code is one
+// of the Canary* constants. For CanaryNoRestart the other fields are zero;
+// otherwise CanaryID/OpenedAt/ClosedAt describe the pre-restart canary and
+// FirstProbeAt is its first probe at or after the restart (0 when pending).
+type CanaryObservation struct {
+	Code         string `json:"code"`
+	CanaryID     int64  `json:"canary_id"`
+	OpenedAt     int64  `json:"canary_opened_at_unix"`
+	ClosedAt     int64  `json:"canary_closed_at_unix"`
+	FirstProbeAt int64  `json:"first_probe_after_restart_unix"`
+}
+
 // CanaryAcrossRestart decides what the canary observed across the restart that
 // created the current fseventsd instance (started at instStart). It looks at the
 // newest canary opened under an earlier instance and still open at instStart, and
 // that canary's first probe at or after instStart. Probes are in any order.
-func CanaryAcrossRestart(canaries []CanaryStreamInfo, probes []CanaryProbeInfo, instStart int64) string {
+func CanaryAcrossRestart(canaries []CanaryStreamInfo, probes []CanaryProbeInfo, instStart int64) CanaryObservation {
 	var pre *CanaryStreamInfo
 	for i := range canaries {
 		openAtRestart := canaries[i].ClosedAt == 0 || canaries[i].ClosedAt >= instStart
@@ -195,8 +210,9 @@ func CanaryAcrossRestart(canaries []CanaryStreamInfo, probes []CanaryProbeInfo, 
 		}
 	}
 	if pre == nil {
-		return CanaryNoRestart
+		return CanaryObservation{Code: CanaryNoRestart}
 	}
+	obs := CanaryObservation{CanaryID: pre.ID, OpenedAt: pre.OpenedAt, ClosedAt: pre.ClosedAt}
 	var first *CanaryProbeInfo
 	for i := range probes {
 		p := probes[i]
@@ -209,24 +225,11 @@ func CanaryAcrossRestart(canaries []CanaryStreamInfo, probes []CanaryProbeInfo, 
 	}
 	switch {
 	case first == nil:
-		return CanaryPending
+		obs.Code = CanaryPending
 	case first.OK:
-		return CanaryKept
+		obs.Code, obs.FirstProbeAt = CanaryKept, first.ProbedAt
 	default:
-		return CanaryDeafened
+		obs.Code, obs.FirstProbeAt = CanaryDeafened, first.ProbedAt
 	}
-}
-
-// CanarySentence renders an observation for `stalewatch status`.
-func CanarySentence(obs string) string {
-	switch obs {
-	case CanaryKept:
-		return "canary stream opened before the restart kept receiving events"
-	case CanaryDeafened:
-		return "canary stream opened before the restart stopped receiving events"
-	case CanaryPending:
-		return "canary stream opened before the restart has not been probed since it"
-	default:
-		return "no restart observed since the canary was opened"
-	}
+	return obs
 }

@@ -140,8 +140,15 @@ type StatusProbe struct {
 }
 
 // StatusProbes reports the delivery probes. SecondsSince*Success is -1 when there
-// has never been a success. CanaryAcrossRestart is one of the probe.Canary*
-// codes, CanaryAcrossRestartText its sentence.
+// has never been a success.
+//
+// The canary is reported as two separate things so they can never be mixed up:
+// CanaryStream is the newest canary row (the one open now, or the last one closed
+// when none is open, e.g. right after a daemon restart), and CanaryAcross is what
+// the canary that was open when the current fseventsd instance started observed
+// across that restart; it names its own canary id and the restart time.
+// CanaryAcrossRestart repeats CanaryAcross.Code and CanaryAcrossRestartText is
+// the full dated sentence status prints.
 type StatusProbes struct {
 	IntervalSeconds           int                 `json:"interval_seconds"`
 	Fresh                     *StatusProbe        `json:"fresh"`
@@ -151,8 +158,9 @@ type StatusProbes struct {
 	ConsecutiveFreshFailures  int                 `json:"consecutive_fresh_failures"`
 	FailureThreshold          int                 `json:"failure_threshold"`
 	CanaryStream              *store.CanaryStream `json:"canary_stream"`
-	CanaryAcrossRestart       string              `json:"canary_across_restart"`
-	CanaryAcrossRestartText   string              `json:"canary_across_restart_text"`
+	CanaryAcross              probe.CanaryObservation `json:"canary_across"`
+	CanaryAcrossRestart       string                  `json:"canary_across_restart"`
+	CanaryAcrossRestartText   string                  `json:"canary_across_restart_text"`
 }
 
 // StatusAuto reports the optional unattended restart.
@@ -307,7 +315,7 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 	if s.TableTooLarge, err = buildTooLarge(st, live); err != nil {
 		return s, err
 	}
-	if s.Probes, err = buildProbes(st, cfg, live); err != nil {
+	if s.Probes, err = buildProbes(st, cfg, live, s.LastRestart); err != nil {
 		return s, err
 	}
 	if s.AutoRestart, err = buildAuto(st, cfg, live); err != nil {
@@ -429,8 +437,9 @@ func buildTooLarge(st *store.Store, live Live) (StatusTooLarge, error) {
 
 // buildProbes gathers the newest fresh and canary results, time since each last
 // succeeded, the run of fresh failures, the newest canary stream, and what the
-// canary observed across the restart that created the live instance.
-func buildProbes(st *store.Store, cfg config.Config, live Live) (StatusProbes, error) {
+// canary observed across the restart that created the live instance (described
+// with the restart's time and previous pid from restart, already built).
+func buildProbes(st *store.Store, cfg config.Config, live Live, restart StatusRestart) (StatusProbes, error) {
 	p := StatusProbes{IntervalSeconds: cfg.ProbeIntervalSeconds, FailureThreshold: cfg.ProbeFailureAlertCount, SecondsSinceFreshSuccess: -1, SecondsSinceCanarySuccess: -1}
 	now := live.Now.Unix()
 	fresh, err := st.RecentProbes(probe.KindFresh, cfg.ProbeFailureAlertCount)
@@ -477,15 +486,45 @@ func buildProbes(st *store.Store, cfg config.Config, live Live) (StatusProbes, e
 	}
 	var infos []probe.CanaryStreamInfo
 	for _, c := range streams {
-		infos = append(infos, probe.CanaryStreamInfo{ID: c.ID, FseventsdStartedAt: c.FseventsdStartedAt, ClosedAt: c.ClosedAt})
+		infos = append(infos, probe.CanaryStreamInfo{ID: c.ID, OpenedAt: c.OpenedAt, FseventsdStartedAt: c.FseventsdStartedAt, ClosedAt: c.ClosedAt})
 	}
 	var pinfos []probe.CanaryProbeInfo
 	for _, r := range canaryProbes {
 		pinfos = append(pinfos, probe.CanaryProbeInfo{CanaryID: r.CanaryID, ProbedAt: r.ProbedAt, OK: r.OK})
 	}
-	p.CanaryAcrossRestart = probe.CanaryAcrossRestart(infos, pinfos, live.Instance.StartedAt.Unix())
-	p.CanaryAcrossRestartText = probe.CanarySentence(p.CanaryAcrossRestart)
+	p.CanaryAcross = probe.CanaryAcrossRestart(infos, pinfos, live.Instance.StartedAt.Unix())
+	p.CanaryAcrossRestart = p.CanaryAcross.Code
+	p.CanaryAcrossRestartText = canaryAcrossText(p.CanaryAcross, restart, live.Instance.PID)
 	return p, nil
+}
+
+// canaryAcrossText is the dated sentence for the canary observation across the
+// restart that created the live instance (pid livePID). It always names the
+// restart time and, when a canary spanned it, that canary's id and open time,
+// so it cannot be read as describing the current canary.
+func canaryAcrossText(obs probe.CanaryObservation, restart StatusRestart, livePID int) string {
+	restartText := fmt.Sprintf("fseventsd restart at %s", shortTime(restart.At))
+	if restart.PreviousPID != nil {
+		restartText += fmt.Sprintf(" (pid %d -> %d)", *restart.PreviousPID, livePID)
+	}
+	if obs.Code == probe.CanaryNoRestart {
+		if restart.Source == "before_stalewatch" {
+			return "no fseventsd restart observed yet; the current instance predates stalewatch's records"
+		}
+		return restartText + ": no canary stream was open across it"
+	}
+	canaryText := fmt.Sprintf("stream #%d (opened %s)", obs.CanaryID, format.LocalTime(obs.OpenedAt))
+	switch obs.Code {
+	case probe.CanaryKept:
+		return fmt.Sprintf("%s: %s kept receiving events (first probe after it at %s)", restartText, canaryText, format.LocalTime(obs.FirstProbeAt))
+	case probe.CanaryDeafened:
+		return fmt.Sprintf("%s: %s stopped receiving events (first probe after it at %s)", restartText, canaryText, format.LocalTime(obs.FirstProbeAt))
+	default:
+		if obs.ClosedAt != 0 {
+			return fmt.Sprintf("%s: %s was closed at %s before any probe after the restart; no observation", restartText, canaryText, format.LocalTime(obs.ClosedAt))
+		}
+		return fmt.Sprintf("%s: %s not probed since the restart yet", restartText, canaryText)
+	}
 }
 
 func probeView(r store.ProbeRow, now int64) *StatusProbe {
@@ -715,16 +754,17 @@ func renderNewSections(w io.Writer, s Status) {
 			fmt.Fprintf(w, "            %d consecutive fresh failures (alert at %d)\n", p.ConsecutiveFreshFailures, p.FailureThreshold)
 		}
 	}
-	if c := p.CanaryStream; c != nil {
-		state := "open"
-		if c.ClosedAt != 0 {
-			state = "closed"
-		}
-		fmt.Fprintf(w, "canary      stream #%d %s, opened %s under fseventsd pid %d (%s); %s\n", c.ID, state,
-			format.LocalTime(c.OpenedAt), c.FseventsdPID, c.Reason, p.CanaryAcrossRestartText)
-	} else {
-		fmt.Fprintf(w, "canary      no canary stream opened yet; %s\n", p.CanaryAcrossRestartText)
+	// Two lines: the canary as it is now, then the dated cross-restart observation.
+	switch c := p.CanaryStream; {
+	case c == nil:
+		fmt.Fprintln(w, "canary      now: none opened yet (the daemon opens one at its first probe cycle)")
+	case c.ClosedAt != 0:
+		fmt.Fprintf(w, "canary      now: none open (stream #%d closed %s); the daemon opens a new one at its next probe cycle\n",
+			c.ID, format.LocalTime(c.ClosedAt))
+	default:
+		fmt.Fprintf(w, "canary      now: stream #%d open since %s under fseventsd pid %d (%s)\n", c.ID, format.LocalTime(c.OpenedAt), c.FseventsdPID, c.Reason)
 	}
+	fmt.Fprintf(w, "            across: %s\n", p.CanaryAcrossRestartText)
 
 	a := s.AutoRestart
 	helperText, autoText := "no", "disabled"

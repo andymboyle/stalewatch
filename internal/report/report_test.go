@@ -262,8 +262,10 @@ func TestStatusProbesTooLargeAndCanary(t *testing.T) {
 	for _, want := range []string{
 		"too large   1 \"event table has grown too large\" warnings this instance (latest ",
 		"probes      fresh ok 7ms 0s ago (last success 0s ago); canary ok 6ms 10m",
-		"canary      stream #2 open, opened ",
-		"canary stream opened before the restart stopped receiving events",
+		"canary      now: stream #2 open since ",
+		"            across: fseventsd restart at ",
+		": stream #1 (opened ",
+		") stopped receiving events (first probe after it at ",
 		"auto        helper installed: no; auto-restart: disabled",
 	} {
 		if !strings.Contains(out, want) {
