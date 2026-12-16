@@ -43,8 +43,11 @@ per watcher on one Mac; other macOS versions are untested.
   editors' helpers, Claude Code and others; configurable) with their terminal
   and git worktree. After a restart it lists the ones that started before the
   current `fseventsd`, grouped so you can walk tab by tab, and classifies each
-  from its runtime as expected `deaf`, `survives` or `unknown` (see
-  "Classification").
+  from its runtime as expected `deaf`, `survives` or `unknown`. For the
+  `deaf` runtimes it then looks for evidence per process (does it have an
+  FSEvents watcher thread, has that thread run since the restart, does
+  `fseventsd`'s own client list show it) and narrows the verdict to `confirmed
+  deaf`, `expected deaf`, `alive` or `no watcher` (see "Classification").
 - Attributes file-system churn: one FSEvents stream over your home directory
   counts how many paths each git worktree or directory creates, so `stalewatch
   churn` shows what is feeding `fseventsd`.
@@ -66,9 +69,11 @@ What it does not do:
 
 - It does not prevent or fix the leak. It makes restarts visible and
   coordinated.
-- It does not check each process's watcher. `deaf` means the process started
-  before the current `fseventsd` and runs on a runtime whose watchers went deaf
-  in the harness; it does not prove the process has a watcher at all.
+- It cannot test another process's watcher directly. `expected deaf` means the
+  process has (or was not yet checked for) a watcher thread and nothing showed
+  it alive since the restart; `confirmed deaf` rests on a client list that
+  only appears when macOS logs one. See "Classification" for what each
+  verdict can and cannot tell.
 - It does not restart processes in your terminal tabs for you; only services
   you declare are bounced, and commands you started under `stalewatch run`.
 
@@ -418,6 +423,63 @@ in one table (`internal/classify`) built from the harness results:
 `status`, `stale`, the hook and the status line all use it. It is computed when
 you ask, from the live process, so new results apply at once.
 
+### Evidence per process
+
+The runtime only says what a process would do if it watched files. For
+processes on a `deaf` runtime that started before the current `fseventsd`, the
+daemon gathers evidence per process (`internal/evidence`) and the verdict
+becomes one of:
+
+- `no watcher`: the process had no FSEvents run-loop thread when it was
+  checked, so it had no stream that could go deaf. node (libuv) and Bun create
+  that thread the first time they watch a path and keep it, so most processes
+  that never watch (language servers, MCP servers, scripts) land here. It is
+  true at the time of the check only: a process can start watching later. The
+  daemon re-checks when a new thread has lived for 10 minutes (at most hourly
+  per process), and finds Bun's named thread on every poll.
+- `alive`: the process heard from the current `fseventsd`. Either its watcher
+  thread used CPU after the restart (that thread only runs when a message
+  arrives, such as an event batch or a rebuilt watcher set), or an "FSEvents
+  Client State" record logged by the current `fseventsd` lists it. No CPU on
+  the thread proves nothing by itself: the watched files may be quiet.
+- `confirmed deaf`: it has the watcher thread, started before the restart, and
+  is missing from a complete client list of the current `fseventsd` (complete
+  means the record lists as many clients as its own `num_clients`). A missing
+  pid has no stream registered with the new daemon. These records appear only
+  when something with root makes `fseventsd` log them; stalewatch cannot
+  request one, so this verdict is rare.
+- `expected deaf`: it has the watcher thread (or was not checked yet) and none
+  of the above applies. This is the runtime prediction, as before.
+- `unknown` and `expected fine` are unchanged (runtime only, no per-process
+  evidence).
+
+Only `confirmed deaf` and `expected deaf` count as stale: in the `status` exit
+code, the hook and the status line. `stale` and `status` print how many
+processes are in each bucket, and every process line says what its verdict
+rests on (`--json`: `verdict`, `verdict_evidence`, `verdict_counts`).
+
+How the watcher thread is found: Bun names it `CFThreadLoop`, so a libproc
+thread listing (no root, no task port, microseconds per process) finds it.
+libuv's thread is unnamed, so for node (and any process without the name) the
+daemon runs `/usr/bin/sample <pid> 1` once and looks for a thread other than
+the main thread with a `CFRunLoopRun` frame (libuv's is `uv__cf_loop_runner`).
+Any such thread counts, known library or not, so an unrecognised watcher errs
+towards `expected deaf`. The result is cached per process.
+
+Cost of `sample`: the target process is suspended briefly while its stacks are
+read; measured here at 1.3-1.7 s wall and 0.1-0.2 s CPU per process (the
+`sample` process itself, at nice 20). Only the daemon runs it, in the
+background, two at a time, at most 4 processes per poll and 40 per hour
+(`watcher_evidence` in config.json; `"enabled": false` turns the checks off).
+The hook, status line and readers only read the stored result.
+
+Limits: measured on one Mac (macOS 14.6, Apple Silicon) with node 24, Bun
+(Claude Code's native build) and the harness programs. Python watchdog's
+thread is recognised by the same run-loop rule but was not sampled on a real
+watchdog process. Other macOS versions may name or shape these threads
+differently; then processes fall back to `expected deaf`, never to `no
+watcher` by mistake, as long as the watcher thread still runs a CFRunLoop.
+
 ## Run a dev server under stalewatch
 
 `stalewatch run` is the zero-config option for a dev server in a terminal tab:
@@ -506,6 +568,10 @@ daemon restarts:
 launchctl kickstart -k gui/$(id -u)/dev.stalewatch.daemon
 ```
 
+Watcher evidence is configured under `watcher_evidence`: `enabled` (default
+true), `max_samples_per_poll` (default 4) and `max_samples_per_hour` (default
+40); see "Evidence per process".
+
 Churn attribution is configured under `churn`: `enabled` (default true),
 `roots` (default `["~"]`), `exclude` (default `~/Library` and `~/.Trash`),
 `heavy_subtrees` (directory names counted separately, such as `node_modules`
@@ -524,8 +590,10 @@ This adds to `~/.claude/settings.json`:
 - `SessionStart` and `UserPromptSubmit` hooks running `stalewatch hook`
   (timeout 5 s). The hook is silent unless something new applies, and then adds
   one short factual note to Claude's context: this session started before the
-  last `fseventsd` restart (worded from its runtime's classification; Claude
-  Code's native build is a Bun executable, so `deaf`), an alert is active, the
+  last `fseventsd` restart and its verdict is `confirmed deaf` or `expected
+  deaf` (Claude Code's native build is a Bun executable; a session with no
+  watcher thread, or whose watcher thread ran after the restart, gets no
+  note), an alert is active, the
   daemon is down, or the config is invalid. Each note is said once per session
   per occurrence. It never fails a prompt: errors go to a log and the hook
   prints nothing.
@@ -580,9 +648,11 @@ days (configurable) is pruned. Details and paths are in
 ## Limitations
 
 - Tested on macOS 14 only, on Apple Silicon.
-- `deaf` and `survives` are expectations from the harness for the process's
-  runtime, not a measurement of that process's watcher. The delivery probes
-  measure stalewatch's own streams.
+- `expected deaf` and `survives` are expectations from the harness for the
+  process's runtime; `no watcher`, `alive` and `confirmed deaf` add evidence
+  about the process (see "Evidence per process"), but none of them is a test
+  of that process's watcher. The delivery probes measure stalewatch's own
+  streams.
 - `fseventsd` writes its state records to the unified log irregularly, so
   `string_table_count` can be hours old.
 - Reading `fseventsd` memory uses `top`, which costs about 0.75 s of CPU per
