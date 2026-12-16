@@ -1,8 +1,9 @@
 // stale.go implements `stalewatch stale`: live tracked processes that started before the
 // current fseventsd instance, each with the expectation internal/classify gives its
-// runtime (deaf, unknown, survives), grouped by terminal and git worktree so the user can
-// walk tab by tab. Processes expected deaf come first, then unknown, then those
-// whose runtime was observed to survive a restart.
+// runtime (deaf, unknown, survives) and the verdict internal/evidence refines it to
+// (confirmed deaf, expected deaf, alive, no watcher), grouped by terminal and git
+// worktree so the user can walk tab by tab. Groups come in evidence.Order:
+// confirmed deaf, expected deaf, unknown, alive, no watcher, expected fine.
 package report
 
 import (
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/andymboyle/stalewatch/internal/classify"
+	"github.com/andymboyle/stalewatch/internal/evidence"
 	"github.com/andymboyle/stalewatch/internal/format"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
@@ -19,24 +21,67 @@ import (
 const StaleSchema = "stalewatch.stale.v1"
 
 // StaleHint is printed (and returned in JSON) with every stale list.
-const StaleHint = "These processes started before the current fseventsd instance. Those expected deaf run on a runtime whose file watchers were observed to stop receiving events after a restart (see docs/COMPATIBILITY.md); restart the ones that rely on file events. Unknown means not measured; survives means observed to keep working."
+const StaleHint = "These processes started before the current fseventsd instance. Confirmed deaf: has an FSEvents watcher thread and no stream registered with the current fseventsd. Expected deaf: runs on a runtime whose file watchers were observed to stop receiving events after a restart (see docs/COMPATIBILITY.md), and nothing shows otherwise; restart the ones that rely on file events. Alive: heard from the current fseventsd. No watcher: had no FSEvents thread when checked. Unknown means not measured; expected fine means observed to keep working."
+
+// VerdictCounts counts possibly-stale processes per verdict (internal/evidence).
+type VerdictCounts struct {
+	ConfirmedDeaf int `json:"confirmed_deaf"`
+	ExpectedDeaf  int `json:"expected_deaf"`
+	Alive         int `json:"alive"`
+	NoWatcher     int `json:"no_watcher"`
+	Unknown       int `json:"unknown"`
+	Survives      int `json:"survives"`
+}
+
+// add counts one verdict.
+func (c *VerdictCounts) add(v evidence.Verdict) {
+	switch v {
+	case evidence.ConfirmedDeaf:
+		c.ConfirmedDeaf++
+	case evidence.ExpectedDeaf:
+		c.ExpectedDeaf++
+	case evidence.Alive:
+		c.Alive++
+	case evidence.NoWatcher:
+		c.NoWatcher++
+	case evidence.Survives:
+		c.Survives++
+	default:
+		c.Unknown++
+	}
+}
+
+// Stale is how many count as stale (confirmed plus expected deaf).
+func (c VerdictCounts) Stale() int { return c.ConfirmedDeaf + c.ExpectedDeaf }
+
+// Text renders the counts as "N confirmed deaf, N expected deaf, ...".
+func (c VerdictCounts) Text() string {
+	return fmt.Sprintf("%d confirmed deaf, %d expected deaf, %d alive, %d no watcher, %d unknown, %d expected fine",
+		c.ConfirmedDeaf, c.ExpectedDeaf, c.Alive, c.NoWatcher, c.Unknown, c.Survives)
+}
 
 // StaleReport is the `stalewatch stale` result and its JSON shape.
 type StaleReport struct {
-	Schema             string  `json:"schema"`
-	GeneratedAt        string  `json:"generated_at"`
-	FseventsdPID       int     `json:"fseventsd_pid"`
-	FseventsdStartedAt string  `json:"fseventsd_started_at"`
-	Count              int     `json:"count"`
-	DeafCount          int     `json:"expected_deaf_count"`
-	UnknownCount       int     `json:"expected_unknown_count"`
-	SurvivesCount      int     `json:"expected_survives_count"`
-	Groups             []Group `json:"groups"`
-	Hint               string  `json:"hint"`
+	Schema             string `json:"schema"`
+	GeneratedAt        string `json:"generated_at"`
+	FseventsdPID       int    `json:"fseventsd_pid"`
+	FseventsdStartedAt string `json:"fseventsd_started_at"`
+	Count              int    `json:"count"`
+	// DeafCount, UnknownCount and SurvivesCount split Count by the runtime's
+	// expectation alone (internal/classify).
+	DeafCount     int `json:"expected_deaf_count"`
+	UnknownCount  int `json:"expected_unknown_count"`
+	SurvivesCount int `json:"expected_survives_count"`
+	// Verdicts splits Count by verdict; StaleCount is the part that counts as
+	// stale (confirmed plus expected deaf).
+	Verdicts   VerdictCounts `json:"verdict_counts"`
+	StaleCount int           `json:"stale_count"`
+	Groups     []Group       `json:"groups"`
+	Hint       string        `json:"hint"`
 }
 
-// BuildStale lists possibly-stale live processes, grouped per expectation (deaf,
-// unknown, survives) and then by terminal and worktree, start time order inside.
+// BuildStale lists possibly-stale live processes, grouped per verdict and then
+// by terminal and worktree, start time order inside.
 func BuildStale(st *store.Store, live Live) (StaleReport, error) {
 	r := StaleReport{Schema: StaleSchema, GeneratedAt: live.Now.Format(time.RFC3339), FseventsdPID: live.Instance.PID,
 		FseventsdStartedAt: live.Instance.StartedAt.Format(time.RFC3339), Groups: []Group{}, Hint: StaleHint}
@@ -58,27 +103,35 @@ func BuildStale(st *store.Store, live Live) (StaleReport, error) {
 		default:
 			r.UnknownCount++
 		}
+		r.Verdicts.add(evidence.Verdict(p.Verdict))
 	}
 	r.Count = len(stale)
-	r.Groups = GroupByExpectation(stale)
+	r.StaleCount = r.Verdicts.Stale()
+	r.Groups = GroupByVerdict(stale)
 	return r, nil
 }
 
-// GroupByExpectation groups processes by (tty, worktree) separately for each
-// expectation, deaf groups first, then unknown, then survives; input order (start
-// time) is kept inside each. Shared with AffectedNow.
-func GroupByExpectation(list []TrackedProcess) []Group {
+// GroupByVerdict groups processes by (tty, worktree) separately for each
+// verdict, in evidence.Order; input order (start time) is kept inside each.
+// Shared with AffectedNow. A process with an unrecognised verdict joins the
+// unknown groups.
+func GroupByVerdict(list []TrackedProcess) []Group {
+	known := map[evidence.Verdict]bool{}
+	for _, v := range evidence.Order {
+		known[v] = true
+	}
 	out := []Group{}
-	for _, e := range []classify.Expectation{classify.Deaf, classify.Unknown, classify.Survives} {
+	for _, v := range evidence.Order {
 		var subset []TrackedProcess
 		for _, p := range list {
-			pe := classify.Expectation(p.Expectation)
-			if pe == e || (e == classify.Unknown && pe != classify.Deaf && pe != classify.Survives) {
+			pv := evidence.Verdict(p.Verdict)
+			if pv == v || (v == evidence.Unknown && !known[pv]) {
 				subset = append(subset, p)
 			}
 		}
 		for _, g := range GroupProcesses(subset) {
-			g.Expectation = string(e)
+			g.Verdict = string(v)
+			g.Expectation = g.Processes[0].Expectation
 			out = append(out, g)
 		}
 	}
@@ -88,8 +141,8 @@ func GroupByExpectation(list []TrackedProcess) []Group {
 // RenderStale prints the counts, the grouped list and, once per runtime, the
 // evidence behind its expectation.
 func RenderStale(w io.Writer, r StaleReport) {
-	fmt.Fprintf(w, "fseventsd pid %d started %s. %d tracked processes started before it: %d expected deaf, %d unknown, %d expected fine.\n",
-		r.FseventsdPID, shortTime(r.FseventsdStartedAt), r.Count, r.DeafCount, r.UnknownCount, r.SurvivesCount)
+	fmt.Fprintf(w, "fseventsd pid %d started %s. %d tracked processes started before it, %d count as stale: %s.\n",
+		r.FseventsdPID, shortTime(r.FseventsdStartedAt), r.Count, r.StaleCount, r.Verdicts.Text())
 	if r.Count == 0 {
 		return
 	}
@@ -112,8 +165,8 @@ func RenderStale(w io.Writer, r StaleReport) {
 }
 
 // RenderGroups prints process groups; shared by `stalewatch stale` and `stalewatch restart`.
-// Each process line shows its expectation and runtime; the line under it says how
-// the runtime was detected.
+// Each process line shows its expectation and runtime; the lines under it say how
+// the runtime was detected and what the verdict rests on.
 func RenderGroups(w io.Writer, groups []Group) {
 	for _, g := range groups {
 		wt := g.Worktree
@@ -122,8 +175,8 @@ func RenderGroups(w io.Writer, groups []Group) {
 		} else {
 			wt = format.ShortPath(wt)
 		}
-		if g.Expectation != "" {
-			fmt.Fprintf(w, "\n[expected %s] [tty %s] %s\n", g.Expectation, g.TTY, wt)
+		if g.Verdict != "" {
+			fmt.Fprintf(w, "\n[%s] [tty %s] %s\n", evidence.Verdict(g.Verdict).Label(), g.TTY, wt)
 		} else {
 			fmt.Fprintf(w, "\n[tty %s] %s\n", g.TTY, wt)
 		}
@@ -135,6 +188,9 @@ func RenderGroups(w io.Writer, groups []Group) {
 			fmt.Fprintf(w, "  %6d  %-14s %-8s %-6s age %-7s %s\n", p.PID, truncateName(p.Name, 14), p.Expectation, p.Runtime,
 				format.HumanDuration(time.Duration(p.AgeSeconds)*time.Second), cmd)
 			fmt.Fprintf(w, "          runtime: %s\n", p.RuntimeSignal)
+			if p.VerdictEvidence != "" {
+				fmt.Fprintf(w, "          evidence: %s\n", p.VerdictEvidence)
+			}
 		}
 	}
 }

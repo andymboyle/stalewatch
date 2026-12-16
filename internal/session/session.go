@@ -16,17 +16,20 @@
 //  4. Evaluate turns Inputs into Facts. It is a pure function, so tests fabricate
 //     Inputs directly; rendering (hook text, status line) lives in the callers.
 //
-// The staleness rule: a session whose Claude Code process started before the
-// current fseventsd instance started is stale unless its runtime is classified
-// "survives" (internal/classify). Measured by the compatibility harness
-// (docs/COMPATIBILITY.md): when fseventsd restarts, node and bun fs.watch
-// watchers that already existed keep running but never receive another event
-// and never see an error; only restarting the process fixes them. Claude Code's
-// native build is a Bun executable, so its own watchers (settings, skills,
-// CLAUDE.md) are expected deaf; Facts.SessionRuntime lets the hook say "deaf"
-// only when that is the classification and speak more cautiously for
-// "unknown". Unlike `stalewatch stale`, there is no "re-registered" exception
-// here: bun does not re-register.
+// The staleness rule, shared with `stalewatch status` exit codes: a session
+// whose Claude Code process started before the current fseventsd instance is
+// stale when its internal/evidence verdict is "confirmed deaf" or "expected
+// deaf". The verdict starts from the runtime's classification
+// (internal/classify) and uses what the daemon stored about the process: a
+// session with no FSEvents watcher thread, or whose watcher thread ran after
+// the restart, or that a client dump of the current instance lists, is not
+// stale. Measured by the compatibility harness (docs/COMPATIBILITY.md): when
+// fseventsd restarts, node and bun fs.watch watchers that already existed keep
+// running but never receive another event and never see an error; only
+// restarting the process fixes them. Claude Code's native build is a Bun
+// executable, so its own watchers (settings, skills, CLAUDE.md) are expected
+// deaf unless the evidence says otherwise. A session on an unknown runtime is
+// not reported as stale.
 package session
 
 import (
@@ -35,7 +38,9 @@ import (
 
 	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/evidence"
 	"github.com/andymboyle/stalewatch/internal/procs"
+	"github.com/andymboyle/stalewatch/internal/store"
 )
 
 // SessionNames are the process names that identify a Claude Code session,
@@ -81,6 +86,12 @@ type Inputs struct {
 	// SessionRuntime classifies the session's runtime; the zero value (no
 	// classification) is treated like classify.Unknown.
 	SessionRuntime classify.Verdict
+	// SessionEvidence is the daemon's evidence row for the session (nil when
+	// none); SessionDump/SessionDumpAtMs what the current instance's client
+	// dumps show about it (evidence.DumpFacts).
+	SessionEvidence *store.ProcessEvidence
+	SessionDump     evidence.DumpPresence
+	SessionDumpAtMs int64
 	// RestartSource/RestartReason describe what started the live fseventsd, when
 	// the daemon recorded this instance ("" otherwise).
 	InstanceRecorded bool
@@ -124,8 +135,10 @@ type Facts struct {
 	SessionFound   bool
 	SessionRuntime classify.Verdict
 	// StartedBeforeRestart: the session started before the live fseventsd.
-	// Stale: StartedBeforeRestart and the runtime is not classified "survives".
+	// SessionVerdict: internal/evidence's verdict for the session.
+	// Stale: StartedBeforeRestart and SessionVerdict is confirmed or expected deaf.
 	StartedBeforeRestart bool
+	SessionVerdict       evidence.Result
 	Stale                bool
 	DaemonDown           bool
 	SecondsSincePoll     int64 // -1 when the daemon never polled
@@ -184,7 +197,10 @@ func Evaluate(in Inputs) Facts {
 	f.DaemonDown = f.SecondsSincePoll < 0 || f.SecondsSincePoll > int64(in.Cfg.DaemonStaleAfterSeconds)
 	// Seconds resolution on both sides, matching how the daemon stores start times.
 	f.StartedBeforeRestart = in.SessionFound && in.Session.StartedAt.Unix() < in.Fseventsd.StartedAt.Unix()
-	f.Stale = f.StartedBeforeRestart && in.SessionRuntime.Expectation != classify.Survives
+	watcher, roseAt := evidence.WatcherFromRow(in.SessionEvidence, in.Fseventsd.StartedAt.Unix())
+	f.SessionVerdict = evidence.Decide(evidence.Facts{Expectation: in.SessionRuntime.Expectation, StartedBeforeRestart: f.StartedBeforeRestart,
+		Watcher: watcher, CPURoseAt: roseAt, Dump: in.SessionDump, DumpAtMs: in.SessionDumpAtMs})
+	f.Stale = f.StartedBeforeRestart && f.SessionVerdict.Verdict.Stale()
 	if f.DaemonDown {
 		f.FootprintBytes = -1
 		return f

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/evidence"
 	"github.com/andymboyle/stalewatch/internal/probe"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
@@ -87,6 +88,23 @@ func Gather(st *store.Store, cfg config.Config, now time.Time, fsev, sess Proc, 
 
 	if in.TableTooLargeCount, err = st.CountTableTooLarge(fsev.PID, startUnix*1000); err != nil {
 		return in, err
+	}
+
+	// Watcher evidence for the session (written by the daemon; read only here).
+	if sessFound {
+		sessStart := sess.StartedAt.Unix()
+		if in.SessionEvidence, err = st.ProcessEvidenceFor(sess.PID, sessStart); err != nil {
+			return in, err
+		}
+		present, err := st.ClientPIDsLoggedBy(fsev.PID, startUnix*1000)
+		if err != nil {
+			return in, err
+		}
+		complete, completePIDs, err := st.LatestCompleteClientDump(fsev.PID, startUnix*1000)
+		if err != nil {
+			return in, err
+		}
+		in.SessionDump, in.SessionDumpAtMs = evidence.DumpFacts(present, complete, completePIDs, sess.PID, sessStart)
 	}
 
 	fresh, err := st.RecentProbes(probe.KindFresh, cfg.ProbeFailureAlertCount)

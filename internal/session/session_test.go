@@ -7,6 +7,7 @@ import (
 
 	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/evidence"
 	"github.com/andymboyle/stalewatch/internal/probe"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
@@ -64,6 +65,7 @@ func TestEvaluate(t *testing.T) {
 		return Inputs{
 			Now: t0.Add(time.Hour), Cfg: cfg, Fseventsd: fsev,
 			Session: Proc{PID: 30, StartedAt: t0.Add(time.Minute)}, SessionFound: true,
+			SessionRuntime: classify.Verdict{Family: classify.FamilyBun, Expectation: classify.Deaf},
 			FootprintBytes: 5 << 20, StringTableCount: 1000, LastPollAt: t0.Add(time.Hour).Unix() - 20,
 		}
 	}
@@ -94,10 +96,33 @@ func TestEvaluate(t *testing.T) {
 			in.Session.StartedAt = t0.Add(-time.Hour)
 			in.SessionRuntime = classify.Verdict{Family: classify.FamilyGo, Expectation: classify.Survives}
 		}, false, false, nil},
-		{"before restart with unknown runtime is stale", func(in *Inputs) {
+		{"before restart with unknown runtime is not stale", func(in *Inputs) {
 			in.Session.StartedAt = t0.Add(-time.Hour)
 			in.SessionRuntime = classify.Verdict{Family: classify.FamilyOther, Expectation: classify.Unknown}
+		}, false, false, nil},
+		{"before restart with no watcher thread is not stale", func(in *Inputs) {
+			in.Session.StartedAt = t0.Add(-time.Hour)
+			in.SessionEvidence = &store.ProcessEvidence{CheckedAt: t0.Unix(), Method: "sample", HasWatcher: false}
+		}, false, false, nil},
+		{"before restart with watcher CPU after the restart is not stale", func(in *Inputs) {
+			in.Session.StartedAt = t0.Add(-time.Hour)
+			in.SessionEvidence = &store.ProcessEvidence{CheckedAt: t0.Unix(), Method: "libproc", HasWatcher: true,
+				CPUInstanceStartedAt: t0.Unix(), CPURoseAt: t0.Unix() + 60}
+		}, false, false, nil},
+		{"CPU rise under an earlier fseventsd does not count", func(in *Inputs) {
+			in.Session.StartedAt = t0.Add(-time.Hour)
+			in.SessionEvidence = &store.ProcessEvidence{CheckedAt: t0.Unix(), Method: "libproc", HasWatcher: true,
+				CPUInstanceStartedAt: t0.Unix() - 600, CPURoseAt: t0.Unix() - 60}
 		}, true, false, nil},
+		{"before restart, watcher thread, absent from a complete dump is stale", func(in *Inputs) {
+			in.Session.StartedAt = t0.Add(-time.Hour)
+			in.SessionEvidence = &store.ProcessEvidence{CheckedAt: t0.Unix(), Method: "libproc", HasWatcher: true}
+			in.SessionDump, in.SessionDumpAtMs = evidence.DumpAbsent, t0.Add(time.Minute).UnixMilli()
+		}, true, false, nil},
+		{"listed in a current dump is not stale", func(in *Inputs) {
+			in.Session.StartedAt = t0.Add(-time.Hour)
+			in.SessionDump, in.SessionDumpAtMs = evidence.DumpPresent, t0.Add(time.Minute).UnixMilli()
+		}, false, false, nil},
 		{"stale plus two alerts", func(in *Inputs) {
 			in.Session.StartedAt = t0.Add(-time.Hour)
 			in.FootprintBytes = cfg.MemoryAlertBytes * 2

@@ -11,6 +11,7 @@ import (
 
 	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/evidence"
 	"github.com/andymboyle/stalewatch/internal/procs"
 )
 
@@ -41,11 +42,15 @@ func AffectedNow(cfg config.Config) ([]Group, int, error) {
 	for _, p := range matched {
 		d := details[procs.Key{PID: p.PID, StartedAt: p.StartedAt.Unix()}]
 		v := classify.Classify(p.PID, p.Name)
+		// No evidence is read here: right before a restart every process is
+		// judged on its runtime alone.
+		res := evidence.Decide(evidence.Facts{Expectation: v.Expectation, StartedBeforeRestart: true})
 		list = append(list, TrackedProcess{PID: p.PID, Name: p.Name, StartedAt: p.StartedAt.Format(time.RFC3339),
 			AgeSeconds: now.Unix() - p.StartedAt.Unix(), TTY: p.TTY, Worktree: procs.WorktreeRoot(d.Cwd), Cwd: d.Cwd,
 			Cmdline: d.Cmdline, TrackedReason: "name", PossiblyStale: true,
 			Runtime: string(v.Family), Expectation: string(v.Expectation), ExpectationBasis: v.Basis(),
-			RuntimeSignal: v.Signal, ExpectationEvidence: v.Evidence, ExpectedAffected: v.Expectation != classify.Survives})
+			RuntimeSignal: v.Signal, ExpectationEvidence: v.Evidence, Verdict: string(res.Verdict), VerdictEvidence: res.Evidence,
+			ExpectedAffected: res.Verdict.Stale()})
 	}
-	return GroupByExpectation(list), len(list), nil
+	return GroupByVerdict(list), len(list), nil
 }

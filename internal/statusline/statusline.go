@@ -12,7 +12,7 @@
 //	fsev 5.1MB ok
 //	fsev 1.2GB high            memory, string table or "grown too large" alert
 //	fsev 12MB nodeliv          delivery probes failing
-//	fsev 5.1MB stale           this session started before the current fseventsd
+//	fsev 5.1MB stale           this session started before the current fseventsd and is confirmed or expected deaf
 //	fsev ? (daemon down)       daemon data out of date (stale may follow)
 //	fsev 5.1MB ok config invalid: <reason>   config.json is invalid (any shape;
 //	                           reason cut to maxReason characters)

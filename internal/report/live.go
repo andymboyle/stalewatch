@@ -14,9 +14,12 @@
 // holds a stream with the new daemon, so it is not reported as possibly stale.
 //
 // Each possibly-stale process also carries an expectation from internal/classify
-// (deaf, survives or unknown, by runtime family, with the harness evidence).
-// ExpectedAffected = possibly stale and not expected to survive; that, not
-// PossiblyStale alone, drives status verdicts and exit codes.
+// (deaf, survives or unknown, by runtime family, with the harness evidence) and
+// a verdict from internal/evidence that refines "deaf" with what the daemon
+// observed: no watcher, alive, confirmed deaf or expected deaf.
+// ExpectedAffected = possibly stale and the verdict is confirmed or expected
+// deaf (evidence.Verdict.Stale); that, not PossiblyStale alone, drives status
+// verdicts and exit codes, the same rule the hook and status line use.
 package report
 
 import (
@@ -24,6 +27,7 @@ import (
 	"time"
 
 	"github.com/andymboyle/stalewatch/internal/classify"
+	"github.com/andymboyle/stalewatch/internal/evidence"
 	"github.com/andymboyle/stalewatch/internal/fseventsd"
 	"github.com/andymboyle/stalewatch/internal/helper"
 	"github.com/andymboyle/stalewatch/internal/procs"
@@ -82,7 +86,13 @@ type TrackedProcess struct {
 	ExpectationBasis    string `json:"expectation_basis"`
 	RuntimeSignal       string `json:"runtime_signal"`
 	ExpectationEvidence string `json:"expectation_evidence"`
-	// ExpectedAffected is PossiblyStale and Expectation is not "survives".
+	// Verdict refines Expectation with observed evidence (internal/evidence):
+	// no_watcher, alive, confirmed_deaf, expected_deaf, unknown, survives or
+	// started_after_restart. VerdictEvidence says what it rests on.
+	Verdict         string `json:"verdict"`
+	VerdictEvidence string `json:"verdict_evidence"`
+	// ExpectedAffected is PossiblyStale and Verdict is confirmed_deaf or
+	// expected_deaf.
 	ExpectedAffected bool `json:"expected_affected"`
 }
 
@@ -102,14 +112,22 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 		return nil, err
 	}
 	instStart := live.Instance.StartedAt.Unix()
+	evRows, err := st.AllProcessEvidence()
+	if err != nil {
+		return nil, err
+	}
+	complete, completePIDs, err := st.LatestCompleteClientDump(live.Instance.PID, live.Instance.StartedAt.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
 	var out []TrackedProcess
 	for _, r := range rows {
 		lp, ok := alive[[2]int64{int64(r.PID), r.StartedAt}]
 		if !ok {
 			continue
 		}
-		loggedMs, inDump := registered[r.PID]
-		rereg := inDump && r.StartedAt*1000 <= loggedMs
+		dump, dumpAtMs := evidence.DumpFacts(registered, complete, completePIDs, r.PID, r.StartedAt)
+		rereg := dump == evidence.DumpPresent
 		stale := r.StartedAt < instStart && !rereg
 		var v classify.Verdict
 		if live.Classify != nil {
@@ -117,6 +135,13 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 		} else {
 			v = classify.FromBinary(r.Name, classify.Binary{})
 		}
+		var row *store.ProcessEvidence
+		if e, ok := evRows[[2]int64{int64(r.PID), r.StartedAt}]; ok {
+			row = &e
+		}
+		watcher, roseAt := evidence.WatcherFromRow(row, instStart)
+		res := evidence.Decide(evidence.Facts{Expectation: v.Expectation, StartedBeforeRestart: r.StartedAt < instStart,
+			Watcher: watcher, CPURoseAt: roseAt, Dump: dump, DumpAtMs: dumpAtMs})
 		out = append(out, TrackedProcess{
 			PID:                 r.PID,
 			Name:                r.Name,
@@ -134,7 +159,9 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 			ExpectationBasis:    v.Basis(),
 			RuntimeSignal:       v.Signal,
 			ExpectationEvidence: v.Evidence,
-			ExpectedAffected:    stale && v.Expectation != classify.Survives,
+			Verdict:             string(res.Verdict),
+			VerdictEvidence:     res.Evidence,
+			ExpectedAffected:    stale && res.Verdict.Stale(),
 		})
 	}
 	return out, nil
@@ -143,9 +170,11 @@ func LiveTracked(st *store.Store, live Live) ([]TrackedProcess, error) {
 // Group is a set of processes sharing a terminal and a git worktree, the unit the user
 // acts on ("go to that tab, restart that dev server").
 type Group struct {
-	// Expectation is set when every process in the group shares it (stale and
-	// restart lists group per expectation so expected-deaf groups come first).
+	// Expectation and Verdict are set when every process in the group shares
+	// them (stale and restart lists group per verdict, so confirmed and
+	// expected deaf groups come first).
 	Expectation string           `json:"expectation,omitempty"`
+	Verdict     string           `json:"verdict,omitempty"`
 	TTY         string           `json:"tty"`
 	Worktree    string           `json:"worktree"`
 	Processes   []TrackedProcess `json:"processes"`

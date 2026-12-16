@@ -348,8 +348,9 @@ func TestConfigInvalidSaidOncePerReason(t *testing.T) {
 	}
 }
 
-// TestStaleWordingFollowsRuntime: the stale note claims deafness only for a
-// runtime classified deaf, hedges for unknown, and is not said for survives.
+// TestStaleWordingFollowsRuntime: the stale note is said only for a runtime
+// classified deaf (no further evidence: verdict expected deaf); unknown,
+// unidentified and survives sessions are not stale, so the hook is silent.
 func TestStaleWordingFollowsRuntime(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -358,9 +359,9 @@ func TestStaleWordingFollowsRuntime(t *testing.T) {
 		want    []string
 		notWant []string
 	}{
-		{"deaf", classify.FamilyBun, classify.Deaf, []string{"are expected to receive no file events", "Its runtime is bun, whose file watchers went silently deaf", "until the user restarts this tab"}, []string{"is unknown"}},
-		{"unknown", classify.FamilyOther, classify.Unknown, []string{"is unknown", "Its runtime is other, which has not been measured", "may be deaf"}, []string{"are expected to receive no file events"}},
-		{"unidentified", "", "", []string{"could not be identified", "is unknown"}, []string{"are expected to receive no file events"}},
+		{"deaf", classify.FamilyBun, classify.Deaf, []string{"are expected to receive no file events", "Its runtime is bun, whose file watchers went silently deaf", "until the user restarts this tab"}, []string{"client list"}},
+		{"unknown", classify.FamilyOther, classify.Unknown, nil, nil},
+		{"unidentified", "", "", nil, nil},
 		{"survives", classify.FamilyGo, classify.Survives, nil, nil},
 	}
 	for _, c := range cases {

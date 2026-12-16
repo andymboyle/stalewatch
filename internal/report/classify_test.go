@@ -26,8 +26,9 @@ func fakeClassify(byPID map[int]classify.Expectation) func(int, string) classify
 }
 
 // TestStatusVerdictFollowsExpectation: the one stale process (pid 101) drives the
-// verdict only when it is not expected to survive. The fixture's memory alert
-// stays active, so a surviving process leaves the verdict at "alert".
+// verdict only when its runtime is expected deaf (verdict expected deaf); an
+// unknown or surviving runtime does not count as stale. The fixture's memory
+// alert stays active, so those leave the verdict at "alert".
 func TestStatusVerdictFollowsExpectation(t *testing.T) {
 	cases := []struct {
 		expect                  classify.Expectation
@@ -36,7 +37,7 @@ func TestStatusVerdictFollowsExpectation(t *testing.T) {
 		callerAffected          bool
 	}{
 		{classify.Deaf, "possibly_stale", 1, 0, 0, true},
-		{classify.Unknown, "possibly_stale", 0, 1, 0, true},
+		{classify.Unknown, "alert", 0, 1, 0, false},
 		{classify.Survives, "alert", 0, 0, 1, false},
 	}
 	for _, c := range cases {
@@ -110,7 +111,7 @@ func TestStaleOrdersDeafFirst(t *testing.T) {
 	var buf bytes.Buffer
 	RenderStale(&buf, r)
 	out := buf.String()
-	for _, want := range []string{"3 tracked processes started before it: 1 expected deaf, 1 unknown, 1 expected fine", "runtime: fake signal for air", "evidence by runtime:"} {
+	for _, want := range []string{"3 tracked processes started before it, 1 count as stale: 0 confirmed deaf, 1 expected deaf, 0 alive, 0 no watcher, 1 unknown, 1 expected fine", "runtime: fake signal for air", "evidence by runtime:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("text lacks %q:\n%s", want, out)
 		}

@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/andymboyle/stalewatch/internal/classify"
+	"github.com/andymboyle/stalewatch/internal/evidence"
 	"github.com/andymboyle/stalewatch/internal/format"
 	"github.com/andymboyle/stalewatch/internal/session"
 	"github.com/andymboyle/stalewatch/internal/store"
@@ -72,32 +72,23 @@ func restartCause(f session.Facts) string {
 	}
 }
 
-// staleText claims deafness only when the session's runtime is classified
-// deaf; for an unknown runtime it says the watchers may be deaf and why it
-// cannot tell. (Evaluate never marks a "survives" session stale.) Both stay
-// under about 120 words: the note lands in Claude's context on every session
-// that predates a restart.
+// staleText is said only for a session whose verdict is confirmed or expected
+// deaf (session.Evaluate); it claims a confirmed loss of the stream only for
+// "confirmed deaf". It stays under about 120 words: the note lands in Claude's
+// context on every session that predates a restart.
 func staleText(f session.Facts) string {
 	head := fmt.Sprintf("stalewatch: fseventsd (the macOS file-event daemon) restarted at %s (%s). "+
 		"This Claude Code session (pid %d) started earlier, at %s. ",
 		stamp(f.Fseventsd.StartedAt), restartCause(f), f.Session.PID, stamp(f.Session.StartedAt))
-	if f.SessionRuntime.Expectation == classify.Deaf {
-		return head + fmt.Sprintf("Its runtime is %s, whose file watchers went silently deaf after such a restart in stalewatch's tests, "+
-			"so this session's own file watchers, and any dev servers, watch-mode builds, test watchers or language servers started before the restart, "+
-			"are expected to receive no file events while reporting no error. Restart those if the task depends on them; "+
-			"`stalewatch stale` lists them by terminal and worktree. "+
-			"Outside edits to this session's settings may not be picked up until the user restarts this tab.",
-			f.SessionRuntime.Family)
+	what := fmt.Sprintf("Its runtime is %s, whose file watchers went silently deaf after such a restart in stalewatch's tests, "+
+		"so this session's own file watchers", f.SessionRuntime.Family)
+	if f.SessionVerdict.Verdict == evidence.ConfirmedDeaf {
+		what = "It has a file-watcher thread but fseventsd's client list shows no stream for it, so this session's own file watchers"
 	}
-	runtime := "could not be identified"
-	if f.SessionRuntime.Family != "" {
-		runtime = fmt.Sprintf("is %s, which has not been measured", f.SessionRuntime.Family)
-	}
-	return head + fmt.Sprintf("Its runtime %s, so whether its own file watchers survived is unknown; node and bun watchers went silently deaf after such a restart in stalewatch's tests. "+
-		"Dev servers, watch-mode builds, test watchers or language servers started before the restart may be deaf; restart those if the task depends on them "+
-		"(`stalewatch stale` lists each with its expected behaviour). "+
-		"If outside edits to settings are not picked up, the user can restart this tab.",
-		runtime)
+	return head + what + ", and any dev servers, watch-mode builds, test watchers or language servers started before the restart, " +
+		"are expected to receive no file events while reporting no error. Restart those if the task depends on them; " +
+		"`stalewatch stale` lists them by terminal and worktree. " +
+		"Outside edits to this session's settings may not be picked up until the user restarts this tab."
 }
 
 // clearsButDeafens is the shared tail of every alert note.

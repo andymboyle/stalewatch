@@ -227,6 +227,7 @@ func Explain(stdout io.Writer, env Env) int {
 	if facts.SessionFound {
 		fmt.Fprintf(stdout, "session:    pid %d %s, started %s, stale=%v\n", facts.Session.PID, facts.Session.Name, format.LocalTime(facts.Session.StartedAt.Unix()), facts.Stale)
 		fmt.Fprintf(stdout, "runtime:    %s, expected %s (%s)\n", facts.SessionRuntime.Family, facts.SessionRuntime.Expectation, facts.SessionRuntime.Signal)
+		fmt.Fprintf(stdout, "verdict:    %s (%s)\n", facts.SessionVerdict.Verdict.Label(), facts.SessionVerdict.Evidence)
 	} else {
 		fmt.Fprintln(stdout, "session:    no Claude Code process among the ancestors; staleness not judged")
 	}
