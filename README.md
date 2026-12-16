@@ -57,6 +57,8 @@ per watcher on one Mac; other macOS versions are untested.
   automatically, waiting for a quiet moment.
 - Optionally bounces services you declare (a dev server under tmux, a launchd
   job) after a restart, so they get fresh watchers.
+- Wraps a dev server (`stalewatch run -- <command>`) and restarts it whenever
+  `fseventsd` restarts; no daemon or config needed.
 - Optional Claude Code integration: a hook that tells a session when it is
   affected, and a status line.
 
@@ -68,7 +70,7 @@ What it does not do:
   before the current `fseventsd` and runs on a runtime whose watchers went deaf
   in the harness; it does not prove the process has a watcher at all.
 - It does not restart processes in your terminal tabs for you; only services
-  you declare are bounced.
+  you declare are bounced, and commands you started under `stalewatch run`.
 
 ## Requirements
 
@@ -301,6 +303,10 @@ Dry run: fseventsd was not restarted and nothing was run.
 `stalewatch services [--json]`, `services check`, `services bounce` - see
 "Services".
 
+`stalewatch run [--settle D] [--grace D] [--poll D] -- <command> [args...]` -
+run a command and restart it whenever `fseventsd` restarts; see "Run a dev
+server under stalewatch".
+
 `stalewatch install` / `stalewatch uninstall [--purge]` - the LaunchAgent; see
 Install and Uninstall. `--skip-launchctl` writes or removes the files without
 loading or unloading the job.
@@ -344,11 +350,43 @@ in one table (`internal/classify`) built from the harness results:
 `status`, `stale`, the hook and the status line all use it. It is computed when
 you ask, from the live process, so new results apply at once.
 
+## Run a dev server under stalewatch
+
+`stalewatch run` is the zero-config option for a dev server in a terminal tab:
+it starts the command as its child and restarts it whenever `fseventsd`
+restarts, so the server's file watchers are always fresh.
+
+```
+$ stalewatch run -- bun run dev
+  VITE v6.0.0  ready in 412 ms
+  ...
+stalewatch: fseventsd restarted (pid 412 -> 9031); restarting bun run dev so its file watchers are fresh
+  VITE v6.0.0  ready in 398 ms
+```
+
+It needs no daemon, database or config: it checks the `fseventsd` pid and start
+time once a second (`--poll`), waits `--settle` (default 2 s) after a change so
+the new `fseventsd` is up, then sends SIGTERM to the command's process group,
+SIGKILL after `--grace` (default 10 s), and starts it again. Several restarts
+within the settle window become one. Ctrl-C and other signals reach the
+command, and `stalewatch run` exits with its exit code; a command that exits by
+itself is not started again.
+
+The command keeps your terminal: it gets the terminal itself as stdin, stdout
+and stderr (no pseudo-terminal in between), and its process group is made the
+terminal's foreground group, so colours, key shortcuts and Ctrl-C work as if it
+ran directly. Ctrl-Z (suspend) is not supported.
+
+`run` versus `services`: `run` wraps one command you start yourself, in the
+foreground, and acts on its own. Services are declared once in `config.json`
+for things that run elsewhere (tmux, launchd, containers) and are bounced by
+`stalewatch restart --bounce`, `services bounce` or the daemon's auto-restart.
+
 ## Services
 
-stalewatch cannot restart a dev server that lives in a terminal tab, but it can
-run commands you declare, so things managed by tmux, launchd, a process manager
-or containers get fresh watchers after a restart. In `config.json`:
+For things managed by tmux, launchd, a process manager or containers,
+stalewatch can run commands you declare, so they get fresh watchers after a
+restart. In `config.json`:
 
 ```json
 "services": [

@@ -10,6 +10,7 @@
 //	churn              internal/report   which directories create the most new paths
 //	services           internal/report,  declared services: list, check, bounce
 //	                   internal/services
+//	run                internal/supervise  run a command, restart it when fseventsd restarts
 //	install/uninstall  internal/launchd  per-user LaunchAgent (and --purge)
 //	doctor             internal/doctor   read-only self-check
 //	setup claude-code  internal/claudesetup  hooks + status line in ~/.claude/settings.json
@@ -64,6 +65,7 @@ import (
 	"github.com/andymboyle/stalewatch/internal/session"
 	"github.com/andymboyle/stalewatch/internal/statusline"
 	"github.com/andymboyle/stalewatch/internal/store"
+	"github.com/andymboyle/stalewatch/internal/supervise"
 	"github.com/andymboyle/stalewatch/internal/version"
 )
 
@@ -90,6 +92,9 @@ Actions:
                                          --bounce then runs the declared services
   services check                         validate the service declarations; runs nothing
   services bounce                        run the declared services now; never restarts fseventsd
+  run [--settle D] [--grace D] [--poll D] -- <command> [args...]
+                                         run a command in the foreground and restart it whenever
+                                         fseventsd restarts; needs no daemon or config
 
 Setup:
   install [--bin-dir D] [--link-dir D] [--skip-launchctl]
@@ -228,6 +233,8 @@ func run(cmd string, args []string) int {
 		return runChurn(paths, *asJSON, *since, *top)
 	case "services":
 		return runServices(paths, args)
+	case "run":
+		return supervise.Command(args)
 	case "restart":
 		fs := newFlagSet("restart", "restart [--bounce] [--dry-run]",
 			"Confirm, run sudo killall fseventsd, wait for the new instance and list what to restart.")
