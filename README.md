@@ -244,6 +244,74 @@ fseventsd pid 36245 over the same window (correlation, not proof: these are fsev
   string_table_count    no state records from the current instance in this window
 ```
 
+`stalewatch leak [--json] [--since D]` - tests, from stalewatch's own data,
+the leading hypothesis for the leak: `fseventsd`'s memory footprint and string
+table grow with the number of new paths created, not with the number of
+watchers. Default window 7 days (`--since 7d` or `48h`). Exit 0.
+
+Method: within each `fseventsd` instance (never across a restart, which resets
+memory), time is cut into hourly intervals between memory samples (one hour
+holds about 30 samples and 12 churn intervals: long enough to rise above
+`top`'s jitter, short enough to give many points per instance), and,
+separately, into intervals between consecutive `fseventsd` state records for
+`string_table_count`. Each interval gets the new paths churn counted (a churn
+interval cut by an edge counts in proportion), the growth, and the average
+client count where a state record falls in it. A least-squares line of growth
+against new paths gives bytes (or string-table entries) per new path and its
+R²; the same against client-hours is the competing explanation. Intervals that
+contain an `fseventsd` restart (or are cut short by one), daemon downtime
+(memory samples over 15 minutes apart), a churn gap, an overflowed churn
+interval, or less than 90% churn coverage are dropped and counted by reason.
+
+Verdicts, per measure and then combined (two measures that disagree give "not
+enough data yet"):
+
+| verdict | rule |
+|---|---|
+| not enough data yet | footprint: under 24 kept intervals, new paths per interval with a standard deviation under 5000, or under 64 MiB total growth; string table: under 6 intervals, the same spread, or under 100000 entries of growth; or R² between 0.1 and 0.5; or client-hours fit within 0.1 R² of new paths |
+| contradicts | enough data, and the slope is zero or negative or new paths explain under 10% of the variance (R² < 0.1) |
+| supports | enough data, slope > 0, R² >= 0.5, and, when 6 or more intervals have a client count, new paths beat client-hours by at least 0.1 R² |
+
+The thresholds are deliberately conservative: a few hours after a restart the
+answer is "not enough data yet", with what is missing and a rough estimate of
+how long until it can say more. `--json` includes every interval with its drop
+reason and the thresholds used.
+
+```
+hypothesis  fseventsd's memory footprint and string table grow with the number of new paths created, not with the number of watchers
+window      since 2026-12-08 21:57:11 (7d00h); 5 fseventsd instances with memory samples
+
+footprint (memory footprint from top; hourly intervals between memory samples, within one fseventsd instance)
+  intervals   3 kept covering 3h04m; 5 dropped (4 fseventsd_restart, 1 churn_not_recorded); 1 in progress
+  new paths   14765 in kept intervals (standard deviation 6096 per interval)
+  growth      +1.9 MiB in kept intervals
+  vs paths    +54.7 bytes per new path, intercept +371.9 KiB per interval, R² 0.42 (n 3)
+  vs clients  not compared: 0 kept intervals with a known client count (need 6)
+  result      NOT ENOUGH DATA YET
+              missing: 3 of 24 kept intervals
+              missing: growth over kept intervals 1.9 MiB, need 64.0 MiB
+
+string table (string_table_count from fseventsd's state records; intervals between consecutive state records, within one fseventsd instance)
+  intervals   none yet
+  result      NOT ENOUGH DATA YET
+              missing: 0 of 6 kept intervals
+            15 state records in the window came from fseventsd instances stalewatch never sampled (logged before it ran); not usable
+
+verdict     NOT ENOUGH DATA YET
+            Not enough data yet to support or contradict the hypothesis.
+            when: about 4d06h more at the current rates, if the gaps and workload stay similar
+
+limits
+  - churn only sees the watched roots (default: your home directory minus ~/Library and ~/.Trash); fseventsd sees the whole volume, ...
+  ...
+```
+
+Known limits, also printed with every report: churn sees only the watched
+roots while `fseventsd` sees the whole volume; churn counts creation events,
+not distinct paths `fseventsd` has never seen; the footprint from `top` is
+coarse; `string_table_count` and client counts arrive only when `fseventsd`
+logs a state record, which cannot be requested; and correlation is not proof.
+
 `stalewatch clients [--json]` - the latest FSEvents client dump `fseventsd`
 logged (who is watching what, and how many events are queued).
 
@@ -490,6 +558,10 @@ days (configurable) is pruned. Details and paths are in
   burst outruns the event queue, an interval is marked `overflowed` and its
   counts are a lower bound. Set `"churn": {"enabled": false}` to turn it off.
 - Only processes of the current user are tracked.
+- `stalewatch leak` measures correlation over stalewatch's own samples, not
+  cause. It needs about a day of clean hourly intervals inside long-lived
+  `fseventsd` instances; frequent restarts or daemon downtime delay it, and
+  the string-table measure needs two state records from the same instance.
 
 ## Help test other macOS versions
 
