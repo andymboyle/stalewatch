@@ -160,8 +160,8 @@ too large   0 "event table has grown too large" warnings this instance (never se
 probes      fresh ok 7ms 4m ago (last success 4m ago); canary ok 6ms 4m ago (last success 4m ago)
 canary      now: stream #12 open since 2026-12-15 18:26:21 under fseventsd pid 36245 (daemon_start)
             across: fseventsd restart at 2026-12-15 18:23:49 (pid 65672 -> 36245): stream #10 (opened 2026-12-15 18:20:07) kept receiving events (first probe after it at 2026-12-15 18:24:07)
-auto        helper installed: yes; auto-restart: disabled; last 2026-12-15 16:55:16 (memory: fseventsd footprint 4.5 MiB >= 1.0 MiB)
-churn       top source last hour: ~/src/project (46793 of 47973 new paths; see `stalewatch churn`)
+auto        helper installed: yes; auto-restart: disabled
+churn       top source last hour: ~/Code/myapp (46793 of 47973 new paths; see `stalewatch churn`)
 daemon      pid 37722, last poll 19s ago (fresh)
 processes   47 tracked alive, 47 started before fseventsd: 37 expected deaf, 9 unknown, 1 expected fine (run `stalewatch stale`)
 verdict     possibly_stale (exit 1)
@@ -194,13 +194,13 @@ hint: These processes started before the current fseventsd instance. Those expec
     6193  Finder         unknown  other  age 9d00h   /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
           runtime: executable Finder is not a recognised runtime
 ...
-[expected survives] [tty ??] (no git worktree)
-    8094  OrbStack Help~ survives go     age 5d20h   /Applications/OrbStack.app/Contents/Frameworks/OrbStack Helper.app/Contents/MacO...
-          runtime: Go binary (OrbStack Helper carries Go build info)
+[expected survives] [tty ttys006] ~/Code/api
+    8094  air            survives go     age 5d20h   air -c .air.toml
+          runtime: Go binary (air carries Go build info)
 
 evidence by runtime:
   bun     deaf     macOS 14.6 (23G80), 3 harness runs: bun fs.watch (recursive and directory) stopped hearing changes
-  go      survives macOS 14.6 (23G80), 3 harness runs: fsnotify (kqueue) and TypeScript 7 tsc --watch kept working; FSEvents on a dispatch queue (stalewatch's own probe) kept working
+  go      survives Go binaries with no sign of FSEvents use; macOS 14.6 (23G80), 3 harness runs: fsnotify (kqueue) and TypeScript 7 tsc --watch kept working; FSEvents on a dispatch queue (stalewatch's own probe) kept working
   ...
 ```
 
@@ -220,22 +220,22 @@ total       395 new paths, 190 removed, 453 renamed, 491 modified
  new paths  share  bucket (subtree breakdown)
        103  26.1%  ~/.npm [dir]
                    tmp +71/-0, (other) +32/-22
-        94  23.8%  ~/.claude [dir]
-                   (other) +94/-50
-        79  20.0%  ~/src/stalewatch [worktree]
+        94  23.8%  ~/Code/myapp [worktree]
+                   .git +60/-31, node_modules +30/-0, (other) +4/-1
+        79  20.0%  ~/Code/myapp.feature-login [worktree]
                    .git +72/-38, dist +4/-2, (other) +3/-1
         56  14.2%  ~ [dir]
                    (other) +56/-27
-        50  12.7%  ~/.stalewatch-churn-check [dir]
-                   (other) +50/-50
-         8   2.0%  ~/.app-a [dir]
+        50  12.7%  ~/Code/api [worktree]
+                   .git +41/-20, (other) +9/-9
+         8   2.0%  ~/.cache [dir]
                    (other) +8/-0
          3   0.8%  ~/go [dir]
                    (other) +3/-0
-         2   0.5%  ~/.app-b [dir]
+         2   0.5%  ~/.config [dir]
                    (other) +2/-0
-         0   0.0%  ~/src [dir]
-         0   0.0%  ~/src/web.feature-branch [worktree]
+         0   0.0%  ~/Code [dir]
+         0   0.0%  ~/Code/web [worktree]
                    ... and 1 more buckets (--top N)
 
 fseventsd pid 36245 over the same window (correlation, not proof: these are fseventsd's own numbers over the same window; stalewatch cannot see which paths fseventsd retains):
