@@ -125,3 +125,31 @@ func TestParseTableTooLarge(t *testing.T) {
 		t.Errorf("problems = %v", got.Problems)
 	}
 }
+
+// TestParseClientDumpCompleteness: num_clients comes from the global_state
+// embedded in each client dump; a dump is complete when it lists that many
+// clients. The older fixture has no global_state, so its NumClients is -1.
+func TestParseClientDumpCompleteness(t *testing.T) {
+	data, err := os.ReadFile("testdata/client_state_dumps.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ParseStateLog(string(data))
+	if len(got.Problems) != 0 || len(got.Dumps) != 2 {
+		t.Fatalf("dumps %d, problems %v", len(got.Dumps), got.Problems)
+	}
+	full, partial := got.Dumps[0], got.Dumps[1]
+	if full.NumClients != 3 || len(full.Clients) != 3 || full.DaemonPID != 36245 {
+		t.Fatalf("complete dump: num_clients %d, listed %d", full.NumClients, len(full.Clients))
+	}
+	if partial.NumClients != 4 || len(partial.Clients) != 2 {
+		t.Fatalf("partial dump: num_clients %d, listed %d", partial.NumClients, len(partial.Clients))
+	}
+	old, err := os.ReadFile("testdata/state_log.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := ParseStateLog(string(old)).Dumps[0]; d.NumClients != -1 {
+		t.Fatalf("dump without global_state: num_clients %d, want -1", d.NumClients)
+	}
+}

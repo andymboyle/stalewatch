@@ -55,11 +55,15 @@ type Client struct {
 }
 
 // ClientDump is one "FSEvents Client State" log record: a point-in-time list of
-// every registered FSEvents client.
+// every registered FSEvents client. NumClients is the num_clients of the
+// global_state dictionary embedded in the same record (-1 when absent); when it
+// equals len(Clients) the dump is complete, so a pid missing from it has no
+// stream registered with that fseventsd.
 type ClientDump struct {
-	LoggedAt  time.Time
-	DaemonPID int
-	Clients   []Client
+	LoggedAt   time.Time
+	DaemonPID  int
+	Clients    []Client
+	NumClients int64
 }
 
 // TableTooLarge is one fseventsd warning that its event table has grown too large,
@@ -194,12 +198,12 @@ func ParseStateLog(output string) StateLog {
 			g.DaemonPID = r.daemonPID
 			out.Globals = append(out.Globals, g)
 		case "FSEvents Client State":
-			clients, err := parseClientBody(strings.Join(r.body, "\n"))
+			clients, numClients, err := parseClientBody(strings.Join(r.body, "\n"))
 			if err != nil {
 				out.Problems = append(out.Problems, fmt.Sprintf("client state at %s: %v", r.loggedAt.Format(time.RFC3339), err))
 				continue
 			}
-			out.Dumps = append(out.Dumps, ClientDump{LoggedAt: r.loggedAt, DaemonPID: r.daemonPID, Clients: clients})
+			out.Dumps = append(out.Dumps, ClientDump{LoggedAt: r.loggedAt, DaemonPID: r.daemonPID, Clients: clients, NumClients: numClients})
 		default:
 			text := strings.TrimSpace(strings.Join(append([]string{r.title}, r.body...), "\n"))
 			if strings.Contains(strings.ToLower(text), TableTooLargePhrase) {
@@ -229,24 +233,30 @@ func parseGlobalBody(body string) (GlobalState, error) {
 	}, nil
 }
 
-func parseClientBody(body string) ([]Client, error) {
+// parseClientBody returns the clients and the num_clients of the embedded
+// global_state dictionary (-1 when the record has none).
+func parseClientBody(body string) ([]Client, int64, error) {
 	v, err := parsePlist(strings.TrimSpace(body))
 	if err != nil {
-		return nil, err
+		return nil, -1, err
 	}
 	d, ok := v.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("body is not a dictionary")
+		return nil, -1, fmt.Errorf("body is not a dictionary")
 	}
 	list, ok := d["clients"].([]any)
 	if !ok {
-		return nil, fmt.Errorf("missing clients array")
+		return nil, -1, fmt.Errorf("missing clients array")
+	}
+	numClients := int64(-1)
+	if g, ok := d["global_state"].(map[string]any); ok {
+		numClients = dictInt(g, "num_clients", -1)
 	}
 	var clients []Client
 	for i, item := range list {
 		cd, ok := item.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("client %d is not a dictionary", i)
+			return nil, -1, fmt.Errorf("client %d is not a dictionary", i)
 		}
 		clients = append(clients, Client{
 			PID:            int(dictInt(cd, "client_pid", 0)),
@@ -260,7 +270,7 @@ func parseClientBody(body string) ([]Client, error) {
 			AllocatedBytes: dictInt(cd, "allocated_bytes", 0),
 		})
 	}
-	return clients, nil
+	return clients, numClients, nil
 }
 
 // dictInt reads an integer-valued key; a missing or non-numeric value yields def.

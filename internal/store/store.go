@@ -60,11 +60,16 @@ CREATE TABLE IF NOT EXISTS global_states (
   curr_event_id      INTEGER NOT NULL,
   PRIMARY KEY (logged_at_ms, daemon_pid)
 );
+-- client_count is how many clients the record listed; num_clients is the
+-- num_clients of the global_state embedded in the same record (-1 when the
+-- record had none, or was stored before this column existed). The dump is
+-- complete when the two are equal.
 CREATE TABLE IF NOT EXISTS client_dumps (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   logged_at_ms INTEGER NOT NULL,
   daemon_pid   INTEGER NOT NULL,
   client_count INTEGER NOT NULL,
+  num_clients  INTEGER NOT NULL DEFAULT -1,
   UNIQUE(logged_at_ms, daemon_pid)
 );
 CREATE TABLE IF NOT EXISTS client_rows (
@@ -98,6 +103,34 @@ CREATE TABLE IF NOT EXISTS processes (
   PRIMARY KEY (pid, started_at)
 );
 CREATE INDEX IF NOT EXISTS processes_by_last_seen ON processes(last_seen);
+-- Watcher-thread evidence per tracked process (internal/evidence), written by
+-- the daemon for processes of a deaf-classed runtime that started before the
+-- current fseventsd. checked_at is 0 until a detection ran; method is
+-- 'libproc' (found by thread name) or 'sample'. watcher_tids is a
+-- comma-separated list of thread ids; max_tid the largest thread id at the
+-- check. sampled_at/sample_ms/sample_cpu_ms/sample_error describe the last
+-- sample run (sampled_at 0: never sampled). cpu_baseline_json maps thread id to
+-- CPU ns, taken under the fseventsd instance started at cpu_instance_started_at;
+-- cpu_rose_at is when a watcher thread was first seen above it (0: not seen).
+CREATE TABLE IF NOT EXISTS process_evidence (
+  pid                     INTEGER NOT NULL,
+  started_at              INTEGER NOT NULL,
+  checked_at              INTEGER NOT NULL DEFAULT 0,
+  method                  TEXT NOT NULL DEFAULT '',
+  has_watcher             INTEGER NOT NULL DEFAULT 0,
+  watcher_tids            TEXT NOT NULL DEFAULT '',
+  watcher_kind            TEXT NOT NULL DEFAULT '',
+  max_tid                 INTEGER NOT NULL DEFAULT 0,
+  sampled_at              INTEGER NOT NULL DEFAULT 0,
+  sample_ms               INTEGER NOT NULL DEFAULT 0,
+  sample_cpu_ms           INTEGER NOT NULL DEFAULT 0,
+  sample_error            TEXT NOT NULL DEFAULT '',
+  cpu_instance_started_at INTEGER NOT NULL DEFAULT 0,
+  cpu_baseline_json       TEXT NOT NULL DEFAULT '{}',
+  cpu_baseline_at         INTEGER NOT NULL DEFAULT 0,
+  cpu_rose_at             INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (pid, started_at)
+);
 -- "event table has grown too large" warnings from fseventsd, deduped by log time.
 CREATE TABLE IF NOT EXISTS table_too_large (
   logged_at_ms INTEGER NOT NULL,
@@ -169,17 +202,28 @@ func OpenWriter(path string) (*Store, error) {
 	return &Store{DB: db}, nil
 }
 
+// requiredColumns are columns added to existing tables after their first
+// release: migrate adds them, SchemaProblems reports them missing. Each entry
+// is table, column, and the column definition used by ALTER TABLE.
+var requiredColumns = [][3]string{
+	{"instances", "restart_reason", "TEXT NOT NULL DEFAULT ''"},
+	{"client_dumps", "num_clients", "INTEGER NOT NULL DEFAULT -1"},
+}
+
 // migrate upgrades databases created by earlier versions. Each step is
-// idempotent: add instances.restart_reason if missing, then rename the old
+// idempotent: add every requiredColumns column that is missing (new tables
+// come from the CREATE TABLE IF NOT EXISTS schema), then rename the old
 // restart_source values to the manual/auto/external vocabulary.
 func migrate(db *sql.DB) error {
-	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('instances') WHERE name = 'restart_reason'`).Scan(&n); err != nil {
-		return fmt.Errorf("inspect instances: %w", err)
-	}
-	if n == 0 {
-		if _, err := db.Exec(`ALTER TABLE instances ADD COLUMN restart_reason TEXT NOT NULL DEFAULT ''`); err != nil {
-			return fmt.Errorf("add restart_reason: %w", err)
+	for _, c := range requiredColumns {
+		ok, err := hasColumn(db, c[0], c[1])
+		if err != nil {
+			return err
+		}
+		if !ok {
+			if _, err := db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, c[0], c[1], c[2])); err != nil {
+				return fmt.Errorf("add %s.%s: %w", c[0], c[1], err)
+			}
 		}
 	}
 	if _, err := db.Exec(`UPDATE instances SET restart_source = 'external' WHERE restart_source = 'observed'`); err != nil {
@@ -189,6 +233,15 @@ func migrate(db *sql.DB) error {
 		return fmt.Errorf("rename manual source: %w", err)
 	}
 	return nil
+}
+
+// hasColumn reports whether table has column (false when the table is missing).
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n); err != nil {
+		return false, fmt.Errorf("inspect %s: %w", table, err)
+	}
+	return n > 0, nil
 }
 
 // OpenReader opens an existing database read-only.
@@ -210,7 +263,7 @@ func OpenReader(path string) (*Store, error) {
 
 // SchemaProblems lists what an older or damaged database lacks compared with
 // this binary: every table named in the schema constant must exist, and so must
-// the instances.restart_reason column added by migrate. It is read-only; the
+// every requiredColumns column added by migrate. It is read-only; the
 // daemon fixes a stale schema itself on its next start (OpenWriter).
 func (s *Store) SchemaProblems() ([]string, error) {
 	have := map[string]bool{}
@@ -238,13 +291,16 @@ func (s *Store) SchemaProblems() ([]string, error) {
 			problems = append(problems, "missing table "+name)
 		}
 	}
-	if have["instances"] {
-		var n int
-		if err := s.DB.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('instances') WHERE name = 'restart_reason'`).Scan(&n); err != nil {
-			return nil, fmt.Errorf("inspect instances: %w", err)
+	for _, c := range requiredColumns {
+		if !have[c[0]] {
+			continue
 		}
-		if n == 0 {
-			problems = append(problems, "missing column instances.restart_reason")
+		ok, err := hasColumn(s.DB, c[0], c[1])
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			problems = append(problems, "missing column "+c[0]+"."+c[1])
 		}
 	}
 	return problems, nil
@@ -515,6 +571,9 @@ type ClientDump struct {
 	LoggedAtMs  int64 `json:"logged_at_unix_ms"`
 	DaemonPID   int   `json:"daemon_pid"`
 	ClientCount int   `json:"client_count"`
+	// NumClients is the num_clients fseventsd embedded in the same record, -1
+	// when unknown. ClientCount == NumClients means the dump is complete.
+	NumClients int64 `json:"num_clients"`
 }
 
 // ClientRow is a row of client_rows.
@@ -531,14 +590,15 @@ type ClientRow struct {
 }
 
 // InsertClientDump stores a dump with its rows in one transaction; returns false
-// when the dump was already stored.
+// when the dump was already stored. client_count is len(rows); num_clients is
+// d.NumClients.
 func (s *Store) InsertClientDump(d ClientDump, rows []ClientRow) (bool, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return false, fmt.Errorf("begin client dump: %w", err)
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT OR IGNORE INTO client_dumps(logged_at_ms, daemon_pid, client_count) VALUES(?, ?, ?)`, d.LoggedAtMs, d.DaemonPID, len(rows))
+	res, err := tx.Exec(`INSERT OR IGNORE INTO client_dumps(logged_at_ms, daemon_pid, client_count, num_clients) VALUES(?, ?, ?, ?)`, d.LoggedAtMs, d.DaemonPID, len(rows), d.NumClients)
 	if err != nil {
 		return false, fmt.Errorf("insert client dump: %w", err)
 	}
@@ -562,9 +622,17 @@ func (s *Store) InsertClientDump(d ClientDump, rows []ClientRow) (bool, error) {
 // LatestClientDump returns the newest dump and its rows (largest allocation first),
 // or nil when no dump has been seen.
 func (s *Store) LatestClientDump() (*ClientDump, []ClientRow, error) {
+	// num_clients is read only when the column exists: a reader may open a
+	// database the daemon has not migrated yet.
+	numClients := "-1"
+	if ok, err := hasColumn(s.DB, "client_dumps", "num_clients"); err != nil {
+		return nil, nil, err
+	} else if ok {
+		numClients = "num_clients"
+	}
 	var d ClientDump
-	err := s.DB.QueryRow(`SELECT id, logged_at_ms, daemon_pid, client_count FROM client_dumps ORDER BY logged_at_ms DESC LIMIT 1`).
-		Scan(&d.ID, &d.LoggedAtMs, &d.DaemonPID, &d.ClientCount)
+	err := s.DB.QueryRow(`SELECT id, logged_at_ms, daemon_pid, client_count, `+numClients+` FROM client_dumps ORDER BY logged_at_ms DESC LIMIT 1`).
+		Scan(&d.ID, &d.LoggedAtMs, &d.DaemonPID, &d.ClientCount, &d.NumClients)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
 	}
@@ -768,7 +836,8 @@ func (s *Store) AlertsForInstance(instanceID int64) ([]Alert, error) {
 
 // ---------- retention ----------
 
-// Prune deletes samples, records and dead processes older than cutoff.
+// Prune deletes samples, records and dead processes older than cutoff, and
+// the evidence rows of processes no longer stored.
 // Instances and alerts are tiny and kept forever as restart history.
 func (s *Store) Prune(cutoff time.Time) error {
 	c := cutoff.Unix()
@@ -790,6 +859,10 @@ func (s *Store) Prune(cutoff time.Time) error {
 		if _, err := s.DB.Exec(st.q, st.arg); err != nil {
 			return fmt.Errorf("prune (%s): %w", st.q, err)
 		}
+	}
+	// Evidence rows go with their process row.
+	if _, err := s.DB.Exec(`DELETE FROM process_evidence WHERE NOT EXISTS (SELECT 1 FROM processes p WHERE p.pid = process_evidence.pid AND p.started_at = process_evidence.started_at)`); err != nil {
+		return fmt.Errorf("prune process evidence: %w", err)
 	}
 	return s.pruneRecovery(cutoff)
 }

@@ -1,0 +1,74 @@
+Timestamp               Ty Process[PID:TID]
+2026-12-15 21:42:13.621 Sd fseventsd[36245:0] FSEvents Client State
+{
+    clients =     (
+                {
+            "allocated_bytes" = 1612691;
+            "client_flags" = 1312;
+            "client_name" = fseventsd;
+            "client_pid" = 36245;
+            "client_thread" = 11267;
+            "max_events" = 8192;
+            "num_events" = 11867;
+            "num_paths" = 1;
+            "path_table" =             (
+                "/"
+            );
+            "start_id" = 18446744073709551615;
+        },
+                {
+            "allocated_bytes" = 154897;
+            "client_flags" = 1280;
+            "client_gid" = 20;
+            "client_index" = 2;
+            "client_name" = stalewatch;
+            "client_pid" = 13568;
+            "client_uid" = 501;
+            "max_events" = 460;
+            "num_events" = 1360;
+            "num_paths" = 1;
+            "path_table" =             (
+                "/System/Volumes/Data/Users/user"
+            );
+            "pw_name" = user;
+            "start_id" = 18446744073709551615;
+        },
+                {
+            "client_flags" = 3456;
+            "client_index" = 37;
+            "client_name" = syspolicyd;
+            "client_pid" = 530;
+            "max_events" = 460;
+            "num_paths" = 1;
+            "path_table" =             (
+                "/System/Volumes/Data/Library/Apple/System/Library/CoreServices/XProtect.app"
+            );
+            "start_id" = 18446744073709551615;
+        }
+    );
+    "global_state" =     {
+        "curr_event_id" = 84984365;
+        "num_clients" = 3;
+        "proc_name" = fseventsd;
+        "string_table_count" = 1037;
+    };
+}
+2026-12-15 22:10:00.000 Sd fseventsd[36245:0] FSEvents Client State
+{
+    clients =     (
+                {
+            "client_name" = fseventsd;
+            "client_pid" = 36245;
+        },
+                {
+            "client_index" = 1;
+            "client_name" = node;
+            "client_pid" = 51234;
+            "client_uid" = 501;
+        }
+    );
+    "global_state" =     {
+        "num_clients" = 4;
+        "string_table_count" = 1040;
+    };
+}

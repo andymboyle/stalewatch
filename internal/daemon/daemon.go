@@ -519,7 +519,7 @@ func storeLogResult(st *store.Store, logger *slog.Logger, state *pollState, r lo
 		for _, c := range d.Clients {
 			rows = append(rows, store.ClientRow{PID: c.PID, Name: c.Name, UID: c.UID, Flags: c.Flags, Paths: c.Paths, ExclusionCount: c.ExclusionCount, NumEvents: c.NumEvents, MaxEvents: c.MaxEvents, AllocatedBytes: c.AllocatedBytes})
 		}
-		inserted, err := st.InsertClientDump(store.ClientDump{LoggedAtMs: d.LoggedAt.UnixMilli(), DaemonPID: d.DaemonPID}, rows)
+		inserted, err := st.InsertClientDump(store.ClientDump{LoggedAtMs: d.LoggedAt.UnixMilli(), DaemonPID: d.DaemonPID, NumClients: d.NumClients}, rows)
 		if err != nil {
 			logger.Error("store client dump failed", "err", err.Error())
 			continue
