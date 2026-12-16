@@ -1,0 +1,109 @@
+Analysis of sampling node (pid 13259) every 1 millisecond
+Process:         node [13259]
+Path:            (removed)
+Load Address:    (removed)
+Identifier:      node
+Version:         0
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  (removed)
+
+Date/Time:       2026-12-15 21:56:37.184 -0600
+Launch Time:     2026-12-13 21:49:43.236 -0600
+OS Version:      macOS 14.6 (23G80)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+
+Physical footprint:         39.9M
+Physical footprint (peak):  39.9M
+Idle exit:                  untracked
+----
+
+Call graph:
+    839 Thread_181822156   DispatchQueue_1: com.apple.main-thread  (serial)
+    + 839 start  (in dyld) + 2476  [0x1807bb154]
+    +   839 node::Start(int, char**)  (in node) + 628  [0x102f96374]
+    +     839 node::NodeMainInstance::Run()  (in node) + 120  [0x1030104a4]
+    +       839 node::NodeMainInstance::Run(node::ExitCode*, node::Environment*)  (in node) + 184  [0x103010728]
+    +         839 node::SpinEventLoopInternal(node::Environment*)  (in node) + 240  [0x102f0d7a4]
+    +           839 uv_run  (in libuv.1.dylib) + 268  [0x108459e08]
+    +             839 uv__io_poll  (in libuv.1.dylib) + 784  [0x108469db8]
+    +               839 kevent  (in libsystem_kernel.dylib) + 8  [0x180b0af40]
+    839 Thread_181822216
+    + 839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     839 node::WorkerThreadsTaskRunner::DelayedTaskScheduler::Run()  (in node) + 308  [0x1030391c0]
+    +       839 uv_run  (in libuv.1.dylib) + 268  [0x108459e08]
+    +         839 uv__io_poll  (in libuv.1.dylib) + 784  [0x108469db8]
+    +           839 kevent  (in libsystem_kernel.dylib) + 8  [0x180b0af40]
+    839 Thread_181822217: V8Worker
+    + 839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     839 node::(anonymous namespace)::PlatformWorkerThread(void*)  (in node) + 556  [0x103036f58]
+    +       839 node::TaskQueue<node::TaskQueueEntry>::Locked::BlockingPop()  (in node) + 60  [0x103039490]
+    +         839 uv_cond_wait  (in libuv.1.dylib) + 40  [0x108465b24]
+    +           839 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +             839 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    839 Thread_181822218: V8Worker
+    + 839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     839 node::(anonymous namespace)::PlatformWorkerThread(void*)  (in node) + 556  [0x103036f58]
+    +       839 node::TaskQueue<node::TaskQueueEntry>::Locked::BlockingPop()  (in node) + 60  [0x103039490]
+    +         839 uv_cond_wait  (in libuv.1.dylib) + 40  [0x108465b24]
+    +           839 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +             839 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    839 Thread_181822219: V8Worker
+    + 839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     839 node::(anonymous namespace)::PlatformWorkerThread(void*)  (in node) + 556  [0x103036f58]
+    +       839 node::TaskQueue<node::TaskQueueEntry>::Locked::BlockingPop()  (in node) + 60  [0x103039490]
+    +         839 uv_cond_wait  (in libuv.1.dylib) + 40  [0x108465b24]
+    +           839 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +             839 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    839 Thread_181822220: V8Worker
+    + 839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     839 node::(anonymous namespace)::PlatformWorkerThread(void*)  (in node) + 556  [0x103036f58]
+    +       839 node::TaskQueue<node::TaskQueueEntry>::Locked::BlockingPop()  (in node) + 60  [0x103039490]
+    +         839 uv_cond_wait  (in libuv.1.dylib) + 40  [0x108465b24]
+    +           839 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +             839 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    839 Thread_181822227: SignalInspector
+    + 839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     839 node::inspector::(anonymous namespace)::StartIoThreadMain(void*)  (in node) + 40  [0x1030e2708]
+    +       839 uv_sem_wait  (in libuv.1.dylib) + 24  [0x1084659a0]
+    +         839 semaphore_wait_trap  (in libsystem_kernel.dylib) + 8  [0x180b04d70]
+    839 Thread_181822233: libuv-worker
+    + 839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     839 worker  (in libuv.1.dylib) + 368  [0x108456440]
+    +       839 uv_cond_wait  (in libuv.1.dylib) + 40  [0x108465b24]
+    +         839 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +           839 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    839 Thread_181822234: libuv-worker
+    + 839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     839 worker  (in libuv.1.dylib) + 368  [0x108456440]
+    +       839 uv_cond_wait  (in libuv.1.dylib) + 40  [0x108465b24]
+    +         839 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +           839 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    839 Thread_181822235: libuv-worker
+    + 839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     839 worker  (in libuv.1.dylib) + 368  [0x108456440]
+    +       839 uv_cond_wait  (in libuv.1.dylib) + 40  [0x108465b24]
+    +         839 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +           839 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    839 Thread_181822236: libuv-worker
+      839 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+        839 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+          839 worker  (in libuv.1.dylib) + 368  [0x108456440]
+            839 uv_cond_wait  (in libuv.1.dylib) + 40  [0x108465b24]
+              839 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+                839 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+
+Total number in stack (recursive counted multiple, when >=5):
+
+Binary Images:
+       (removed)

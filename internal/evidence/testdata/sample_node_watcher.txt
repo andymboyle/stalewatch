@@ -1,0 +1,125 @@
+Analysis of sampling node (pid 13268) every 1 millisecond
+Process:         node [13268]
+Path:            (removed)
+Load Address:    (removed)
+Identifier:      node
+Version:         0
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  (removed)
+
+Date/Time:       2026-12-15 21:56:37.187 -0600
+Launch Time:     2026-12-13 21:49:43.922 -0600
+OS Version:      macOS 14.6 (23G80)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+
+Physical footprint:         944.7M
+Physical footprint (peak):  968.9M
+Idle exit:                  untracked
+----
+
+Call graph:
+    841 Thread_181822240   DispatchQueue_1: com.apple.main-thread  (serial)
+    + 841 start  (in dyld) + 2476  [0x1807bb154]
+    +   841 node::Start(int, char**)  (in node) + 628  [0x100dba374]
+    +     841 node::NodeMainInstance::Run()  (in node) + 120  [0x100e344a4]
+    +       841 node::NodeMainInstance::Run(node::ExitCode*, node::Environment*)  (in node) + 184  [0x100e34728]
+    +         841 node::SpinEventLoopInternal(node::Environment*)  (in node) + 240  [0x100d317a4]
+    +           841 uv_run  (in libuv.1.dylib) + 268  [0x10627de08]
+    +             841 uv__io_poll  (in libuv.1.dylib) + 784  [0x10628ddb8]
+    +               841 kevent  (in libsystem_kernel.dylib) + 8  [0x180b0af40]
+    841 Thread_181822319
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 node::WorkerThreadsTaskRunner::DelayedTaskScheduler::Run()  (in node) + 308  [0x100e5d1c0]
+    +       841 uv_run  (in libuv.1.dylib) + 268  [0x10627de08]
+    +         841 uv__io_poll  (in libuv.1.dylib) + 784  [0x10628ddb8]
+    +           841 kevent  (in libsystem_kernel.dylib) + 8  [0x180b0af40]
+    841 Thread_181822321: V8Worker
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 node::(anonymous namespace)::PlatformWorkerThread(void*)  (in node) + 556  [0x100e5af58]
+    +       841 node::TaskQueue<node::TaskQueueEntry>::Locked::BlockingPop()  (in node) + 60  [0x100e5d490]
+    +         841 uv_cond_wait  (in libuv.1.dylib) + 40  [0x106289b24]
+    +           841 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +             841 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    841 Thread_181822323: V8Worker
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 node::(anonymous namespace)::PlatformWorkerThread(void*)  (in node) + 556  [0x100e5af58]
+    +       841 node::TaskQueue<node::TaskQueueEntry>::Locked::BlockingPop()  (in node) + 60  [0x100e5d490]
+    +         841 uv_cond_wait  (in libuv.1.dylib) + 40  [0x106289b24]
+    +           841 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +             841 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    841 Thread_181822324: V8Worker
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 node::(anonymous namespace)::PlatformWorkerThread(void*)  (in node) + 556  [0x100e5af58]
+    +       841 node::TaskQueue<node::TaskQueueEntry>::Locked::BlockingPop()  (in node) + 60  [0x100e5d490]
+    +         841 uv_cond_wait  (in libuv.1.dylib) + 40  [0x106289b24]
+    +           841 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +             841 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    841 Thread_181822325: V8Worker
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 node::(anonymous namespace)::PlatformWorkerThread(void*)  (in node) + 556  [0x100e5af58]
+    +       841 node::TaskQueue<node::TaskQueueEntry>::Locked::BlockingPop()  (in node) + 60  [0x100e5d490]
+    +         841 uv_cond_wait  (in libuv.1.dylib) + 40  [0x106289b24]
+    +           841 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +             841 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    841 Thread_181822336: SignalInspector
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 node::inspector::(anonymous namespace)::StartIoThreadMain(void*)  (in node) + 40  [0x100f06708]
+    +       841 uv_sem_wait  (in libuv.1.dylib) + 24  [0x1062899a0]
+    +         841 semaphore_wait_trap  (in libsystem_kernel.dylib) + 8  [0x180b04d70]
+    841 Thread_181822459
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 uv__cf_loop_runner  (in libuv.1.dylib) + 88  [0x10628d608]
+    +       841 CFRunLoopRun  (in CoreFoundation) + 64  [0x180ca145c]
+    +         841 CFRunLoopRunSpecific  (in CoreFoundation) + 608  [0x180c23434]
+    +           841 __CFRunLoopRun  (in CoreFoundation) + 1208  [0x180c23f44]
+    +             841 __CFRunLoopServiceMachPort  (in CoreFoundation) + 160  [0x180c25680]
+    +               841 mach_msg  (in libsystem_kernel.dylib) + 24  [0x180b05178]
+    +                 841 mach_msg_overwrite  (in libsystem_kernel.dylib) + 476  [0x180b0d9c4]
+    +                   841 mach_msg2_internal  (in libsystem_kernel.dylib) + 80  [0x180b175e4]
+    +                     841 mach_msg2_trap  (in libsystem_kernel.dylib) + 8  [0x180b04df4]
+    841 Thread_181822541: libuv-worker
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 worker  (in libuv.1.dylib) + 368  [0x10627a440]
+    +       841 uv_cond_wait  (in libuv.1.dylib) + 40  [0x106289b24]
+    +         841 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +           841 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    841 Thread_181822542: libuv-worker
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 worker  (in libuv.1.dylib) + 368  [0x10627a440]
+    +       841 uv_cond_wait  (in libuv.1.dylib) + 40  [0x106289b24]
+    +         841 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +           841 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    841 Thread_181822543: libuv-worker
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 worker  (in libuv.1.dylib) + 368  [0x10627a440]
+    +       841 uv_cond_wait  (in libuv.1.dylib) + 40  [0x106289b24]
+    +         841 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +           841 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    841 Thread_181822544: libuv-worker
+    + 841 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   841 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     841 worker  (in libuv.1.dylib) + 368  [0x10627a440]
+    +       841 uv_cond_wait  (in libuv.1.dylib) + 40  [0x106289b24]
+    +         841 _pthread_cond_wait  (in libsystem_pthread.dylib) + 1228  [0x180b4655c]
+    +           841 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x180b085ec]
+    841 Thread_191682504
+      841 start_wqthread  (in libsystem_pthread.dylib) + 8  [0x180b40d28]
+        841 _pthread_wqthread  (in libsystem_pthread.dylib) + 364  [0x180b42058]
+          841 __workq_kernreturn  (in libsystem_kernel.dylib) + 8  [0x180b06aa4]
+
+Total number in stack (recursive counted multiple, when >=5):
+
+Binary Images:
+       (removed)

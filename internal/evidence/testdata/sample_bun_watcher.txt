@@ -1,0 +1,130 @@
+Analysis of sampling claude (pid 12539) every 1 millisecond
+Process:         claude.exe [12539]
+Path:            (removed)
+Load Address:    (removed)
+Identifier:      claude.exe
+Version:         ???
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  (removed)
+
+Date/Time:       2026-12-15 21:56:37.274 -0600
+Launch Time:     2026-12-15 12:56:04.036 -0600
+OS Version:      macOS 14.6 (23G80)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+
+Physical footprint:         187.5M
+Physical footprint (peak):  227.4M
+Idle exit:                  untracked
+----
+
+Call graph:
+    825 Thread_193432193   DispatchQueue_1: com.apple.main-thread  (serial)
+    + 825 start  (in dyld) + 2476  [0x1807bb154]
+    +   825 ???  (in claude.exe)  load address 0x104bb0000 + 0x1f448  [0x104bcf448]
+    +     825 ???  (in claude.exe)  load address 0x104bb0000 + 0x20c0c  [0x104bd0c0c]
+    +       825 ???  (in claude.exe)  load address 0x104bb0000 + 0x68f0018  [0x10b4a0018]
+    +         825 ???  (in claude.exe)  load address 0x104bb0000 + 0x277e8  [0x104bd77e8]
+    +           823 ???  (in claude.exe)  load address 0x104bb0000 + 0xe2db4  [0x104c92db4]
+    +           ! 821 ???  (in claude.exe)  load address 0x104bb0000 + 0x2b2c70  [0x104e62c70]
+    +           ! : 821 ???  (in claude.exe)  load address 0x104bb0000 + 0x2b3a64  [0x104e63a64]
+    +           ! :   821 ???  (in claude.exe)  load address 0x104bb0000 + 0x7527d74  [0x10c0d7d74]
+    +           ! :     821 kevent64  (in libsystem_kernel.dylib) + 8  [0x180b10c20]
+    +           ! 2 ???  (in claude.exe)  load address 0x104bb0000 + 0x2b2914  [0x104e62914]
+    +           !   2 ???  (in claude.exe)  load address 0x104bb0000 + 0x2b2da4  [0x104e62da4]
+    +           !     2 ???  (in claude.exe)  load address 0x104bb0000 + 0x6903234  [0x10b4b3234]
+    +           !       2 ???  (in claude.exe)  load address 0x104bb0000 + 0x392ad4  [0x104f42ad4]
+    +           !         2 ???  (in claude.exe)  load address 0x104bb0000 + 0x392f5c  [0x104f42f5c]
+    +           !           2 ???  (in claude.exe)  load address 0x104bb0000 + 0x6d3c464  [0x10b8ec464]
+    +           !             2 ???  (in claude.exe)  load address 0x104bb0000 + 0x7888a14  [0x10c438a14]
+    +           !               2 ???  (in claude.exe)  load address 0x104bb0000 + 0x140d5ae4  [0x118c85ae4]
+    +           !                 2 ???  (in claude.exe)  load address 0x104bb0000 + 0xcfc119c  [0x111b7119c]
+    +           !                   1 ???  (in claude.exe)  load address 0x104bb0000 + 0xcfd24e8  [0x111b824e8]
+    +           !                   | 1 ???  (in claude.exe)  load address 0x104bb0000 + 0xcfd268c  [0x111b8268c]
+    +           !                   |   1 ???  (in claude.exe)  load address 0x104bb0000 + 0xcb31190  [0x1116e1190]
+    +           !                   |     1 ???  (in claude.exe)  load address 0x104bb0000 + 0xcb447e8  [0x1116f47e8]
+    +           !                   |       1 ???  (in claude.exe)  load address 0x104bb0000 + 0xcb45e80  [0x1116f5e80]
+    +           !                   |         1 ???  (in claude.exe)  load address 0x104bb0000 + 0xcb37234  [0x1116e7234]
+    +           !                   |           1 ???  (in claude.exe)  load address 0x104bb0000 + 0xccf8384  [0x1118a8384]
+    +           !                   1 ???  (in claude.exe)  load address 0x104bb0000 + 0xcfd436c  [0x111b8436c]
+    +           !                     1 ???  (in claude.exe)  load address 0x104bb0000 + 0xcb447e8  [0x1116f47e8]
+    +           !                       1 ???  (in claude.exe)  load address 0x104bb0000 + 0xcb45e80  [0x1116f5e80]
+    +           !                         1 ???  (in claude.exe)  load address 0x104bb0000 + 0xceabf48  [0x111a5bf48]
+    +           !                           1 ???  (in claude.exe)  load address 0x104bb0000 + 0x14060d6c  [0x118c10d6c]
+    +           2 ???  (in claude.exe)  load address 0x104bb0000 + 0xe2dac  [0x104c92dac]
+    +             2 ???  (in claude.exe)  load address 0x104bb0000 + 0xff35c  [0x104caf35c]
+    +               2 ???  (in claude.exe)  load address 0x104bb0000 + 0x6903444  [0x10b4b3444]
+    +                 2 ???  (in claude.exe)  load address 0x104bb0000 + 0xffa5c  [0x104cafa5c]
+    +                   2 ???  (in claude.exe)  load address 0x104bb0000 + 0xffca4  [0x104cafca4]
+    +                     2 ???  (in claude.exe)  load address 0x104bb0000 + 0x8cbb8  [0x104c3cbb8]
+    +                       2 ???  (in claude.exe)  load address 0x104bb0000 + 0x100cc4  [0x104cb0cc4]
+    +                         1 ???  (in claude.exe)  load address 0x104bb0000 + 0x3d7b98  [0x104f87b98]
+    +                         : 1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6db18a8  [0x10b9618a8]
+    +                         :   1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6db09f4  [0x10b9609f4]
+    +                         :     1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6d737fc  [0x10b9237fc]
+    +                         :       1 ???  (in claude.exe)  load address 0x104bb0000 + 0x7888a14  [0x10c438a14]
+    +                         :         1 ???  (in claude.exe)  load address 0x104bb0000 + 0x14176494  [0x118d26494]
+    +                         :           1 ???  (in claude.exe)  load address 0x104bb0000 + 0xd8e7764  [0x112497764]
+    +                         :             1 ???  (in claude.exe)  load address 0x104bb0000 + 0xe8e114c  [0x11349114c]
+    +                         :               1 ???  (in claude.exe)  load address 0x104bb0000 + 0xc378be0  [0x110f28be0]
+    +                         :                 1 ???  (in claude.exe)  load address 0x104bb0000 + 0xe8ee620  [0x11349e620]
+    +                         :                   1 ???  (in claude.exe)  load address 0x104bb0000 + 0xe8dfd20  [0x11348fd20]
+    +                         :                     1 ???  (in claude.exe)  load address 0x104bb0000 + 0x140eabd0  [0x118c9abd0]
+    +                         1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6db0fd8  [0x10b960fd8]
+    +                           1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6db09f4  [0x10b9609f4]
+    +                             1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6d737fc  [0x10b9237fc]
+    +                               1 ???  (in claude.exe)  load address 0x104bb0000 + 0x7888a14  [0x10c438a14]
+    +                                 1 ???  (in claude.exe)  load address 0x104bb0000 + 0x14176494  [0x118d26494]
+    +                                   1 ???  (in claude.exe)  load address 0x104bb0000 + 0xd01e1ec  [0x111bce1ec]
+    +                                     1 ???  (in claude.exe)  load address 0x104bb0000 + 0xd01e418  [0x111bce418]
+    +                                       1 ???  (in claude.exe)  load address 0x104bb0000 + 0xc3da738  [0x110f8a738]
+    +                                         1 ???  (in claude.exe)  load address 0x104bb0000 + 0xc3cd75c  [0x110f7d75c]
+    +                                           1 ???  (in claude.exe)  load address 0x104bb0000 + 0x140e52d8  [0x118c952d8]
+    +                                             1 ???  (in claude.exe)  load address 0x104bb0000 + 0x2bacec  [0x104e6acec]
+    +                                               1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6daf1b8  [0x10b95f1b8]
+    +                                                 1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6da73c4  [0x10b9573c4]
+    +                                                   1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6da8d04  [0x10b958d04]
+    +                                                     1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6dad490  [0x10b95d490]
+    +                                                       1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6da73c4  [0x10b9573c4]
+    +                                                         1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6da8060  [0x10b958060]
+    +                                                           1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6dab8cc  [0x10b95b8cc]
+    +                                                             1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6da8718  [0x10b958718]
+    +                                                               1 ???  (in claude.exe)  load address 0x104bb0000 + 0x6dacaa8  [0x10b95caa8]
+    825 Thread_193432206: Bun Pool 0
+    + 825 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   825 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     825 ???  (in claude.exe)  load address 0x104bb0000 + 0x2a7cac  [0x104e57cac]
+    +       825 ???  (in claude.exe)  load address 0x104bb0000 + 0x2a8040  [0x104e58040]
+    +         825 ???  (in claude.exe)  load address 0x104bb0000 + 0x2a853c  [0x104e5853c]
+    +           825 ???  (in claude.exe)  load address 0x104bb0000 + 0x2a99a4  [0x104e599a4]
+    +             825 ???  (in claude.exe)  load address 0x104bb0000 + 0x2a9dbc  [0x104e59dbc]
+    +               825 ???  (in claude.exe)  load address 0x104bb0000 + 0x2aa00c  [0x104e5a00c]
+    +                 825 __ulock_wait2  (in libsystem_kernel.dylib) + 8  [0x180b12c9c]
+    825 Thread_193432221: HTTP Client
+    + 825 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   825 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     825 ???  (in claude.exe)  load address 0x104bb0000 + 0x2a7cac  [0x104e57cac]
+    +       825 ???  (in claude.exe)  load address 0x104bb0000 + 0x632a9fc  [0x10aeda9fc]
+    +         825 ???  (in claude.exe)  load address 0x104bb0000 + 0x632ec78  [0x10aedec78]
+    +           825 ???  (in claude.exe)  load address 0x104bb0000 + 0x2b3a64  [0x104e63a64]
+    +             825 ???  (in claude.exe)  load address 0x104bb0000 + 0x7527d74  [0x10c0d7d74]
+    +               825 kevent64  (in libsystem_kernel.dylib) + 8  [0x180b10c20]
+    825 Thread_193432270: CFThreadLoop
+    + 825 thread_start  (in libsystem_pthread.dylib) + 8  [0x180b40d34]
+    +   825 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x180b45f94]
+    +     825 ???  (in claude.exe)  load address 0x104bb0000 + 0x2a7cac  [0x104e57cac]
+    +       825 ???  (in claude.exe)  load address 0x104bb0000 + 0x4f5881c  [0x109b0881c]
+    +         825 CFRunLoopRun  (in CoreFoundation) + 64  [0x180ca145c]
+    +           825 CFRunLoopRunSpecific  (in CoreFoundation) + 608  [0x180c23434]
+    +             825 __CFRunLoopRun  (in CoreFoundation) + 1208  [0x180c23f44]
+    +               825 __CFRunLoopServiceMachPort  (in CoreFoundation) + 160  [0x180c25680]
+    +                 825 mach_msg  (in libsystem_kernel.dylib) + 24  [0x180b05178]
+    +                   825 mach_msg_overwrite  (in libsystem_kernel.dylib) + 476  [0x180b0d9c4]
+    +                     825 mach_msg2_internal  (in libsystem_kernel.dylib) + 80  [0x180b175e4]
+    +                       825 mach_msg2_trap  (in libsystem_kernel.dylib) + 8  [0x180b04df4]
+
+Total number in stack (recursive counted multiple, when >=5):
+
+Binary Images:
+       (removed)
