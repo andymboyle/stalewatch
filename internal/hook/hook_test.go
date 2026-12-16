@@ -141,13 +141,13 @@ func TestOnceOnlyAcrossTwoInstances(t *testing.T) {
 		{"new session after fseventsd start is silent", nil, EventSessionStart, nil},
 		{"second prompt still silent", nil, EventUserPromptSubmit, nil},
 		{"fseventsd restarts: stale said", func() { f.restartTo(401, f.now.Add(-time.Minute)) }, EventUserPromptSubmit,
-			[]string{"fseventsd) restarted", "pid 30", "silently deaf", "expected to be deaf", "`stalewatch stale`", "CLAUDE.md"}},
+			[]string{"daemon) restarted", "pid 30", "silently deaf", "expected to receive no file events", "`stalewatch stale`", "restarts this tab"}},
 		{"same instance: silent", nil, EventUserPromptSubmit, nil},
 		{"memory alert on same instance: alert only", func() { f.memory(2 << 30) }, EventUserPromptSubmit,
 			[]string{"stalewatch alert: fseventsd memory footprint is 2.0 GiB, over the 1.0 GiB alert threshold", "`stalewatch restart`"}},
 		{"alert repeated: silent", nil, EventUserPromptSubmit, nil},
 		{"second restart: stale said again", func() { f.now = f.now.Add(time.Hour); f.restartTo(402, f.now.Add(-time.Minute)) }, EventUserPromptSubmit,
-			[]string{"fseventsd) restarted"}},
+			[]string{"daemon) restarted"}},
 		{"resumed SessionStart, same instance: silent", nil, EventSessionStart, nil},
 	}
 	for _, s := range steps {
@@ -358,9 +358,9 @@ func TestStaleWordingFollowsRuntime(t *testing.T) {
 		want    []string
 		notWant []string
 	}{
-		{"deaf", classify.FamilyBun, classify.Deaf, []string{"expected to be deaf", "bun: fake signal", "needs a restart"}, []string{"cannot tell"}},
-		{"unknown", classify.FamilyOther, classify.Unknown, []string{"cannot tell", "other (fake signal), which has not been measured", "may be deaf"}, []string{"expected to be deaf"}},
-		{"unidentified", "", "", []string{"could not be identified", "cannot tell"}, []string{"expected to be deaf"}},
+		{"deaf", classify.FamilyBun, classify.Deaf, []string{"are expected to receive no file events", "Its runtime is bun, whose file watchers went silently deaf", "until the user restarts this tab"}, []string{"is unknown"}},
+		{"unknown", classify.FamilyOther, classify.Unknown, []string{"is unknown", "Its runtime is other, which has not been measured", "may be deaf"}, []string{"are expected to receive no file events"}},
+		{"unidentified", "", "", []string{"could not be identified", "is unknown"}, []string{"are expected to receive no file events"}},
 		{"survives", classify.FamilyGo, classify.Survives, nil, nil},
 	}
 	for _, c := range cases {
@@ -384,6 +384,10 @@ func TestStaleWordingFollowsRuntime(t *testing.T) {
 				if strings.Contains(ctx, w) {
 					t.Errorf("unexpected %q in %q", w, ctx)
 				}
+			}
+			// The note is added to Claude's context; keep it short.
+			if n := len(strings.Fields(ctx)); n > 120 {
+				t.Errorf("stale note is %d words, want at most 120: %q", n, ctx)
 			}
 		})
 	}

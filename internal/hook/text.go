@@ -74,27 +74,29 @@ func restartCause(f session.Facts) string {
 
 // staleText claims deafness only when the session's runtime is classified
 // deaf; for an unknown runtime it says the watchers may be deaf and why it
-// cannot tell. (Evaluate never marks a "survives" session stale.)
+// cannot tell. (Evaluate never marks a "survives" session stale.) Both stay
+// under about 120 words: the note lands in Claude's context on every session
+// that predates a restart.
 func staleText(f session.Facts) string {
-	head := fmt.Sprintf("stalewatch: the macOS file-event daemon (fseventsd) restarted at %s (%s). "+
-		"This Claude Code session (pid %d) started at %s, before that restart. ",
+	head := fmt.Sprintf("stalewatch: fseventsd (the macOS file-event daemon) restarted at %s (%s). "+
+		"This Claude Code session (pid %d) started earlier, at %s. ",
 		stamp(f.Fseventsd.StartedAt), restartCause(f), f.Session.PID, stamp(f.Session.StartedAt))
 	if f.SessionRuntime.Expectation == classify.Deaf {
-		return head + fmt.Sprintf("Its runtime (%s: %s) is one whose file watchers were observed to go silently deaf after such a restart, "+
-			"so file watchers in this session and in any dev servers, watch-mode builds, test watchers or language servers it started earlier are expected to be deaf: "+
-			"they keep running but receive no file events and report no error. Those processes need a restart if the task depends on them; "+
-			"`stalewatch stale` lists affected processes by terminal and worktree. "+
-			"This Claude Code tab itself needs a restart to pick up outside changes to settings, skills or CLAUDE.md, which the user should be told.",
-			f.SessionRuntime.Family, f.SessionRuntime.Signal)
+		return head + fmt.Sprintf("Its runtime is %s, whose file watchers went silently deaf after such a restart in stalewatch's tests, "+
+			"so this session's own file watchers, and any dev servers, watch-mode builds, test watchers or language servers started before the restart, "+
+			"are expected to receive no file events while reporting no error. Restart those if the task depends on them; "+
+			"`stalewatch stale` lists them by terminal and worktree. "+
+			"Outside edits to this session's settings may not be picked up until the user restarts this tab.",
+			f.SessionRuntime.Family)
 	}
 	runtime := "could not be identified"
 	if f.SessionRuntime.Family != "" {
-		runtime = fmt.Sprintf("is %s (%s), which has not been measured", f.SessionRuntime.Family, f.SessionRuntime.Signal)
+		runtime = fmt.Sprintf("is %s, which has not been measured", f.SessionRuntime.Family)
 	}
-	return head + fmt.Sprintf("Its runtime %s, so stalewatch cannot tell whether its own file watchers survived; node and bun watchers are known to go silently deaf after such a restart. "+
-		"Dev servers, watch-mode builds, test watchers or language servers it started earlier may be deaf and need a restart if the task depends on them; "+
-		"`stalewatch stale` lists them with the expected behaviour of each. "+
-		"If outside changes to settings, skills or CLAUDE.md are not picked up, restarting this Claude Code tab fixes it, which the user should be told.",
+	return head + fmt.Sprintf("Its runtime %s, so whether its own file watchers survived is unknown; node and bun watchers went silently deaf after such a restart in stalewatch's tests. "+
+		"Dev servers, watch-mode builds, test watchers or language servers started before the restart may be deaf; restart those if the task depends on them "+
+		"(`stalewatch stale` lists each with its expected behaviour). "+
+		"If outside edits to settings are not picked up, the user can restart this tab.",
 		runtime)
 }
 
