@@ -14,6 +14,10 @@
 //     stays the only goroutine that writes the database.
 //  4. processes - one ps call; new matching processes get command line + cwd +
 //     git worktree.
+//     4b. evidence - for pre-restart processes of a deaf-classed runtime: a
+//     libproc thread listing (CPU baseline, proof of life, Bun's named watcher
+//     thread) and, rarely, a background `sample` run to find a watcher thread
+//     (evidence.go).
 //  5. markers   - restart requests written by `stalewatch restart` label instances.
 //  6. probes    - FSEvents delivery probes (fresh stream + long-lived canary) on
 //     their own interval, and right after a restart; see internal/probe.
@@ -115,6 +119,9 @@ type pollState struct {
 	// churnReopen forces a churn stream re-open on the next poll (set after an
 	// auto-restart, which the next poll does not see as a new instance).
 	churnReopen bool
+	// evidence is the watcher-evidence step's state (nil when
+	// watcher_evidence is disabled); see evidence.go.
+	evidence *evidenceState
 	// currentInstance finds the live fseventsd; fseventsd.CurrentInstance in
 	// real runs, a fake in tests.
 	currentInstance func() (fseventsd.Instance, error)
@@ -210,6 +217,9 @@ func Run(paths config.Paths, logger *slog.Logger) error {
 	defer ticker.Stop()
 
 	state := newPollState()
+	if cfg.WatcherEvidence.Enabled {
+		state.evidence = newEvidenceState()
+	}
 	state.churn = startChurn(cfg, logger, time.Now(), openRealChurnStream)
 	defer stopChurn(st, logger, state.churn)
 	defer closeCanary(st, logger, state, "daemon stopping")
@@ -279,6 +289,7 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 
 	// 4. processes.
 	tracked := scanProcesses(st, cfg, logger, now)
+	evidenceStep(st, cfg, logger, state.evidence, inst, tracked, now)
 
 	// 5. restart markers.
 	applyRestartMarkers(st, paths, logger)

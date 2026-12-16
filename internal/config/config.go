@@ -79,6 +79,25 @@ type Config struct {
 	// Services are commands bounced after a restart; see recovery.go and
 	// internal/services.
 	Services []Service `json:"services"`
+	// WatcherEvidence configures the per-process watcher checks; see
+	// WatcherEvidence.
+	WatcherEvidence WatcherEvidence `json:"watcher_evidence"`
+}
+
+// WatcherEvidence configures how the daemon looks for evidence about processes
+// that started before the current fseventsd (internal/evidence): a libproc
+// thread listing every poll (microseconds per process) and, where a thread name
+// is not enough, one `sample` run per process (about 1 s CPU, 5 s wall; the
+// process is briefly suspended). Samples run on a background goroutine, at most
+// two at a time, at nice 20.
+type WatcherEvidence struct {
+	// Enabled turns the checks on (default true). Off, every pre-restart
+	// process of a deaf-classed runtime is "expected deaf".
+	Enabled bool `json:"enabled"`
+	// MaxSamplesPerPoll caps how many processes one poll hands to `sample`.
+	MaxSamplesPerPoll int `json:"max_samples_per_poll"`
+	// MaxSamplesPerHour caps `sample` runs per rolling hour.
+	MaxSamplesPerHour int `json:"max_samples_per_hour"`
 }
 
 // AutoRestart configures the daemon's optional unattended restart of fseventsd.
@@ -171,6 +190,11 @@ func Default() Config {
 		},
 		Churn:    defaultChurn(),
 		Services: []Service{},
+		WatcherEvidence: WatcherEvidence{
+			Enabled:           true,
+			MaxSamplesPerPoll: 4,
+			MaxSamplesPerHour: 40,
+		},
 	}
 }
 
@@ -325,6 +349,9 @@ func validate(cfg Config) error {
 	}
 	if cfg.AutoRestart.MinIntervalSeconds < 3600 {
 		return fmt.Errorf("auto_restart.min_interval_seconds must be >= 3600, got %d", cfg.AutoRestart.MinIntervalSeconds)
+	}
+	if w := cfg.WatcherEvidence; w.MaxSamplesPerPoll < 1 || w.MaxSamplesPerPoll > 20 || w.MaxSamplesPerHour < 1 || w.MaxSamplesPerHour > 600 {
+		return fmt.Errorf("watcher_evidence.max_samples_per_poll must be 1..20 and max_samples_per_hour 1..600, got %d and %d", w.MaxSamplesPerPoll, w.MaxSamplesPerHour)
 	}
 	return validateRecovery(cfg)
 }
