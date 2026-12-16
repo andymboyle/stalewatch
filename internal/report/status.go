@@ -61,6 +61,17 @@ type Status struct {
 	// ConfigError is "" when config.json is valid, else why not; see
 	// MarkConfigInvalid.
 	ConfigError string `json:"config_error"`
+	// Churn is the top churn source of the last hour (see churn.go).
+	Churn StatusChurn `json:"churn"`
+}
+
+// StatusChurn names the top churn source of the last hour (Bucket "" when no
+// churn was recorded).
+type StatusChurn struct {
+	Enabled      bool   `json:"enabled"`
+	Bucket       string `json:"top_bucket_last_hour"`
+	Created      int64  `json:"top_bucket_created"`
+	TotalCreated int64  `json:"total_created_last_hour"`
 }
 
 // StatusInstance describes the live fseventsd process.
@@ -154,6 +165,12 @@ type StatusAuto struct {
 	MinIntervalSeconds int    `json:"min_interval_seconds"`
 	LastAutoRestartAt  string `json:"last_auto_restart_at"` // "" when never
 	LastAutoReason     string `json:"last_auto_restart_reason"`
+	DeferWhenBusy      bool   `json:"defer_when_busy"`
+	// Pending* describe a triggered restart deferred while the machine is busy
+	// ("" when none is pending).
+	PendingSince   string `json:"pending_since"`
+	PendingTrigger string `json:"pending_trigger"`
+	PendingBusy    string `json:"pending_busy"`
 }
 
 // StatusDaemon reports how fresh the daemon's data is.
@@ -294,6 +311,10 @@ func BuildStatus(st *store.Store, cfg config.Config, live Live, callerPID int) (
 		return s, err
 	}
 	if s.AutoRestart, err = buildAuto(st, cfg, live); err != nil {
+		return s, err
+	}
+	s.Churn = StatusChurn{Enabled: cfg.Churn.Enabled}
+	if s.Churn.Bucket, s.Churn.Created, s.Churn.TotalCreated, err = TopChurnSource(st, now.Add(-time.Hour).Unix()); err != nil {
 		return s, err
 	}
 
@@ -482,6 +503,13 @@ func buildAuto(st *store.Store, cfg config.Config, live Live) (StatusAuto, error
 	if last != nil {
 		a.LastAutoRestartAt = time.Unix(last.StartedAt, 0).Format(time.RFC3339)
 		a.LastAutoReason = last.RestartReason
+	}
+	a.DeferWhenBusy = cfg.AutoRestart.DeferWhenBusy
+	if v, _ := st.GetMeta(store.MetaAutoPendingSince); v != "" {
+		since, _ := strconv.ParseInt(v, 10, 64)
+		a.PendingSince = time.Unix(since, 0).Format(time.RFC3339)
+		a.PendingTrigger, _ = st.GetMeta(store.MetaAutoPendingTrigger)
+		a.PendingBusy, _ = st.GetMeta(store.MetaAutoPendingBusy)
 	}
 	return a, nil
 }
@@ -712,6 +740,19 @@ func renderNewSections(w io.Writer, s Status) {
 		fmt.Fprintf(w, "; last %s (%s)", shortTime(a.LastAutoRestartAt), a.LastAutoReason)
 	}
 	fmt.Fprintln(w)
+	if a.PendingSince != "" {
+		fmt.Fprintf(w, "            PENDING since %s (%s), deferred while busy: %s\n", shortTime(a.PendingSince), a.PendingTrigger, a.PendingBusy)
+	}
+
+	c := s.Churn
+	switch {
+	case !c.Enabled:
+		fmt.Fprintln(w, "churn       disabled (churn.enabled is false)")
+	case c.Bucket == "":
+		fmt.Fprintln(w, "churn       no new paths recorded in the last hour")
+	default:
+		fmt.Fprintf(w, "churn       top source last hour: %s (%d of %d new paths; see `stalewatch churn`)\n", format.ShortPath(c.Bucket), c.Created, c.TotalCreated)
+	}
 }
 
 func probeText(p *StatusProbe) string {

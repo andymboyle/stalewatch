@@ -6,6 +6,7 @@ package report
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 
 	"github.com/andymboyle/stalewatch/internal/format"
@@ -24,6 +25,16 @@ type HistoryReport struct {
 	LogPIDs      []store.LogDaemonPID `json:"state_record_daemon_pids"`
 	MemoryHourly []store.HourlyMemory `json:"memory_hourly"`
 	StringTable  []store.GlobalState  `json:"string_table_series"`
+	// PendingAutoRestart is set while a triggered automatic restart is deferred
+	// because the machine is busy ("" fields when none is pending).
+	PendingAutoRestart *PendingAuto `json:"pending_auto_restart"`
+}
+
+// PendingAuto is a deferred automatic restart.
+type PendingAuto struct {
+	Since   string `json:"since"`
+	Trigger string `json:"trigger"`
+	Busy    string `json:"busy"`
 }
 
 // HistoryInstance is one observed fseventsd process. IsRestart is false for the
@@ -70,11 +81,21 @@ func BuildHistory(st *store.Store, live Live, windowHours int) (HistoryReport, e
 	} else if gs != nil {
 		r.StringTable = gs
 	}
+	if v, _ := st.GetMeta(store.MetaAutoPendingSince); v != "" {
+		since, _ := strconv.ParseInt(v, 10, 64)
+		p := PendingAuto{Since: time.Unix(since, 0).Format(time.RFC3339)}
+		p.Trigger, _ = st.GetMeta(store.MetaAutoPendingTrigger)
+		p.Busy, _ = st.GetMeta(store.MetaAutoPendingBusy)
+		r.PendingAutoRestart = &p
+	}
 	return r, nil
 }
 
 // RenderHistory prints the three sections.
 func RenderHistory(w io.Writer, r HistoryReport) {
+	if p := r.PendingAutoRestart; p != nil {
+		fmt.Fprintf(w, "PENDING automatic restart since %s (%s), deferred while busy: %s\n\n", shortTime(p.Since), p.Trigger, p.Busy)
+	}
 	fmt.Fprintln(w, "fseventsd instances observed by stalewatch:")
 	for _, i := range r.Instances {
 		kind := "first seen (cause unknown)"

@@ -12,10 +12,14 @@
 //  5. markers   - restart requests written by `stalewatch restart` label instances.
 //  6. probes    - FSEvents delivery probes (fresh stream + long-lived canary) on
 //     their own interval, and right after a restart; see internal/probe.
-//  7. alerts    - at most one notification per (fseventsd instance, kind).
-//  8. auto      - optional unattended restart (off by default); see
-//     internal/autorestart.
-//  9. prune     - hourly retention cleanup.
+//  7. churn     - flush the churn aggregate every churn.interval_seconds; after a
+//     restart, re-open the churn stream and record the gap (churn.go).
+//  8. services  - ingest service bounce outcomes written by the CLI (services.go).
+//  9. alerts    - at most one notification per (fseventsd instance, kind).
+//  10. auto     - optional unattended restart (off by default), deferred while the
+//     machine is busy, optionally followed by bouncing declared services; see
+//     internal/autorestart and services.go.
+//  11. prune    - hourly retention cleanup.
 //
 // Config: Run loads config.json itself, after opening the database, so an
 // invalid file never stops the daemon (launchd would otherwise respawn it every
@@ -89,6 +93,15 @@ type pollState struct {
 	// canaryID its canary_streams row.
 	canary   probe.Watcher
 	canaryID int64
+	// lastFootprint is the newest footprint sample of the current fseventsd
+	// instance (-1 when none yet). Auto-restart decisions use it on every poll,
+	// not only on sampling polls, so a deferred memory trigger stays armed.
+	lastFootprint int64
+	// churn is the churn stream and aggregator (nil when churn is disabled).
+	churn *churnState
+	// churnReopen forces a churn stream re-open on the next poll (set after an
+	// auto-restart, which the next poll does not see as a new instance).
+	churnReopen bool
 }
 
 // Run acquires the single-writer lock, resolves the config and polls until
@@ -142,7 +155,9 @@ func Run(paths config.Paths, logger *slog.Logger) error {
 	ticker := time.NewTicker(time.Duration(cfg.PollIntervalSeconds) * time.Second)
 	defer ticker.Stop()
 
-	state := &pollState{openStream: probe.OpenStream}
+	state := &pollState{openStream: probe.OpenStream, lastFootprint: -1}
+	state.churn = startChurn(cfg, logger, time.Now())
+	defer stopChurn(st, logger, state.churn)
 	defer closeCanary(st, logger, state, "daemon stopping")
 	pollOnce(st, cfg, paths, logger, notify, state, time.Now())
 	for {
@@ -176,6 +191,7 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 	}
 	if isRestart {
 		logger.Warn("fseventsd restart detected", "new_pid", inst.PID, "started_at", live.StartedAt.Format(time.RFC3339))
+		state.lastFootprint = -1
 	}
 
 	// 2. memory.
@@ -183,6 +199,9 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 	if state.lastMemoryAt.IsZero() || now.Sub(state.lastMemoryAt) >= time.Duration(cfg.MemorySampleIntervalSeconds)*time.Second {
 		footprint = sampleMemory(st, logger, inst, now)
 		state.lastMemoryAt = now
+		if footprint >= 0 {
+			state.lastFootprint = footprint
+		}
 	}
 
 	// 3. state log.
@@ -201,7 +220,19 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 	// 6. probes.
 	probeFailures := runProbes(st, cfg, paths, logger, state, inst, isRestart, now)
 
-	// 7. alerts.
+	// 7. churn.
+	if isRestart || state.churnReopen {
+		restartChurn(st, cfg, logger, state.churn, inst.StartedAt, now)
+		state.churnReopen = false
+	} else {
+		reopenChurnIfDown(st, cfg, logger, state.churn, now)
+	}
+	maybeFlushChurn(st, cfg, logger, state.churn, now)
+
+	// 8. service bounce outcomes from the CLI.
+	ingestServiceOutcomes(st, paths, logger)
+
+	// 9. alerts.
 	staleCount := 0
 	for _, p := range tracked {
 		if p.StartedAt < inst.StartedAt {
@@ -234,10 +265,10 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 			fmt.Sprintf("%d consecutive delivery probes got no event within %ds. Consider: stalewatch restart", probeFailures, cfg.ProbeTimeoutSeconds))
 	}
 
-	// 8. optional unattended restart.
-	maybeAutoRestart(st, cfg, logger, notify, state, inst, live, footprint, tooLarge, probeFailures, now)
+	// 10. optional unattended restart.
+	maybeAutoRestart(st, cfg, logger, notify, state, inst, live, tooLarge, probeFailures, now)
 
-	// 9. prune.
+	// 11. prune.
 	if state.lastPruneAt.IsZero() || now.Sub(state.lastPruneAt) >= time.Hour {
 		cutoff := now.AddDate(0, 0, -cfg.RetentionDays)
 		if err := st.Prune(cutoff); err != nil {

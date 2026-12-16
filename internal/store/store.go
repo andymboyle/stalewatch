@@ -158,6 +158,10 @@ func OpenWriter(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply schema to %s: %w", path, err)
 	}
+	if _, err := db.Exec(recoverySchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apply recovery schema to %s: %w", path, err)
+	}
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
@@ -787,5 +791,5 @@ func (s *Store) Prune(cutoff time.Time) error {
 			return fmt.Errorf("prune (%s): %w", st.q, err)
 		}
 	}
-	return nil
+	return s.pruneRecovery(cutoff)
 }

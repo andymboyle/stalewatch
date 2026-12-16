@@ -74,6 +74,11 @@ type Config struct {
 	ProbeFailureAlertCount int `json:"probe_failure_alert_count"`
 	// AutoRestart is the opt-in unattended `killall fseventsd`; see AutoRestart.
 	AutoRestart AutoRestart `json:"auto_restart"`
+	// Churn configures churn attribution (`stalewatch churn`); see recovery.go.
+	Churn Churn `json:"churn"`
+	// Services are commands bounced after a restart; see recovery.go and
+	// internal/services.
+	Services []Service `json:"services"`
 }
 
 // AutoRestart configures the daemon's optional unattended restart of fseventsd.
@@ -94,6 +99,24 @@ type AutoRestart struct {
 	OnProbeFailures bool `json:"on_probe_failures"`
 	// MinIntervalSeconds is the minimum time between automatic restart attempts.
 	MinIntervalSeconds int `json:"min_interval_seconds"`
+	// DeferWhenBusy postpones a triggered restart while the machine is busy
+	// (a BusyPatterns process is running, or the 1-minute load average exceeds
+	// BusyLoadFraction x cores), because every restart deafens running node and
+	// bun watchers and breaking a build or test run mid-way is costly.
+	DeferWhenBusy bool `json:"defer_when_busy"`
+	// MaxDeferSeconds caps how long a triggered restart may wait for quiet.
+	MaxDeferSeconds int `json:"max_defer_seconds"`
+	// ForceMemoryBytes: at or above this footprint restart regardless of busy
+	// (0 = no hard ceiling).
+	ForceMemoryBytes int64 `json:"force_memory_bytes"`
+	// BusyLoadFraction: busy when load1 > fraction x CPU count (0 disables).
+	BusyLoadFraction float64 `json:"busy_load_fraction"`
+	// BusyPatterns: processes whose presence means busy; see config.BusyPattern.
+	BusyPatterns []BusyPattern `json:"busy_patterns"`
+	// BounceServices runs the declared services' restart commands after an
+	// automatic restart (off by default; `stalewatch restart --bounce` is the
+	// manual equivalent).
+	BounceServices bool `json:"bounce_services"`
 }
 
 // Paths are the fixed locations stalewatch reads and writes.
@@ -139,7 +162,15 @@ func Default() Config {
 			OnTableTooLarge:    true,
 			OnProbeFailures:    false,
 			MinIntervalSeconds: 6 * 3600,
+			DeferWhenBusy:      true,
+			MaxDeferSeconds:    30 * 60,
+			ForceMemoryBytes:   8 << 30,
+			BusyLoadFraction:   1.5,
+			BusyPatterns:       defaultBusyPatterns(),
+			BounceServices:     false,
 		},
+		Churn:    defaultChurn(),
+		Services: []Service{},
 	}
 }
 
@@ -295,5 +326,5 @@ func validate(cfg Config) error {
 	if cfg.AutoRestart.MinIntervalSeconds < 3600 {
 		return fmt.Errorf("auto_restart.min_interval_seconds must be >= 3600, got %d", cfg.AutoRestart.MinIntervalSeconds)
 	}
-	return nil
+	return validateRecovery(cfg)
 }

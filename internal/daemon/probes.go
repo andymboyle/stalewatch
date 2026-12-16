@@ -8,6 +8,7 @@ package daemon
 import (
 	"fmt"
 	"log/slog"
+	"os"
 	"strconv"
 	"time"
 
@@ -125,20 +126,36 @@ func consecutiveFreshFailures(st *store.Store, logger *slog.Logger, limit int) i
 // maybeAutoRestart evaluates the auto-restart rules and acts on them. The helper
 // check runs `sudo -n -l`, so it is done only when a trigger has fired: Decide is
 // first asked as if the helper were present, and only a non-"none" answer leads
-// to the real check and a second, authoritative Decide.
+// to the real check and a second, authoritative Decide. The busy snapshot (one ps
+// call plus vm.loadavg) is likewise taken only when a restart would otherwise go
+// ahead.
+//
+// Deferral bookkeeping lives in meta (pending since, trigger, busy summary) so a
+// daemon restart does not reset the max_defer_seconds clock. A deferral is
+// logged once per change of busy summary, not every poll.
 func maybeAutoRestart(st *store.Store, cfg config.Config, logger *slog.Logger, notify Notifier, state *pollState, inst store.Instance, live fseventsd.Instance,
-	footprint int64, tooLarge, probeFailures int, now time.Time) {
+	tooLarge, probeFailures int, now time.Time) {
 	if !cfg.AutoRestart.Enabled {
 		return
 	}
 	lastStr, _ := st.GetMeta(store.MetaLastAutoRestartAttemptAt)
 	lastAttempt, _ := strconv.ParseInt(lastStr, 10, 64)
+	pendingStr, _ := st.GetMeta(store.MetaAutoPendingSince)
+	pendingSince, _ := strconv.ParseInt(pendingStr, 10, 64)
 	in := autorestart.Input{Cfg: cfg.AutoRestart, ProbeFailureThreshold: cfg.ProbeFailureAlertCount, HelperInstalled: true,
-		FootprintBytes: footprint, TableTooLargeThisInst: tooLarge, ConsecutiveProbeFailures: probeFailures, LastAttemptAt: lastAttempt, Now: now.Unix()}
+		FootprintBytes: state.lastFootprint, TableTooLargeThisInst: tooLarge, ConsecutiveProbeFailures: probeFailures, LastAttemptAt: lastAttempt,
+		Now: now.Unix(), PendingSince: pendingSince}
 	if autorestart.Decide(in).Action == autorestart.ActionNone {
+		if pendingSince != 0 {
+			logger.Info("pending auto-restart cleared: no trigger fires any more", "pending_since", time.Unix(pendingSince, 0).Format(time.RFC3339))
+			clearPending(st, logger)
+		}
 		return
 	}
 	in.HelperInstalled = helper.Installed(helper.ExecRunner)
+	if cfg.AutoRestart.DeferWhenBusy && autorestart.Decide(in).Action == autorestart.ActionRestart {
+		in.Busy = busyNow(cfg, logger)
+	}
 	d := autorestart.Decide(in)
 	switch d.Action {
 	case autorestart.ActionNoHelper:
@@ -148,6 +165,9 @@ func maybeAutoRestart(st *store.Store, cfg config.Config, logger *slog.Logger, n
 		return
 	case autorestart.ActionMinInterval:
 		logger.Debug("auto-restart wanted but within min interval", "trigger", d.Trigger, "last_attempt_at", lastAttempt)
+		return
+	case autorestart.ActionDefer:
+		recordDeferral(st, logger, d, in, now)
 		return
 	case autorestart.ActionRestart:
 	default:
@@ -170,7 +190,16 @@ func maybeAutoRestart(st *store.Store, cfg config.Config, logger *slog.Logger, n
 			snapshot = append(snapshot, fmt.Sprintf("%d %s tty=%s worktree=%s", p.PID, p.Name, p.TTY, p.Worktree))
 		}
 	}
-	logger.Warn("auto-restarting fseventsd", "trigger", d.Trigger, "reason", d.Reason, "old_pid", inst.PID, "affected_count", affected, "affected", snapshot)
+	reason := d.Trigger + ": " + d.Reason
+	if d.DeferredSeconds > 0 {
+		reason += fmt.Sprintf("; deferred %s waiting for a quiet moment", time.Duration(d.DeferredSeconds)*time.Second)
+	}
+	if d.Forced != "" {
+		reason += fmt.Sprintf("; forced (%s) while busy: %s", d.Forced, d.BusyReason)
+	}
+	clearPending(st, logger)
+	logger.Warn("auto-restarting fseventsd", "trigger", d.Trigger, "reason", d.Reason, "deferred_s", d.DeferredSeconds, "forced", d.Forced,
+		"busy", d.BusyReason, "old_pid", inst.PID, "affected_count", affected, "affected", snapshot)
 
 	deps := autorestart.Deps{
 		Kill:            func() error { return helper.Kill(helper.ExecRunner) },
@@ -191,15 +220,62 @@ func maybeAutoRestart(st *store.Store, cfg config.Config, logger *slog.Logger, n
 		logger.Error("record auto-restarted instance failed", "err", err.Error())
 		return
 	}
-	if err := st.MarkRestartSource(fresh.PID, fresh.StartedAt.Unix(), store.SourceAuto, d.Trigger+": "+d.Reason); err != nil {
+	if err := st.MarkRestartSource(fresh.PID, fresh.StartedAt.Unix(), store.SourceAuto, reason); err != nil {
 		logger.Error("label auto-restarted instance failed", "err", err.Error())
 	}
 	logger.Warn("auto-restart done", "old_pid", inst.PID, "new_pid", fresh.PID, "trigger", d.Trigger, "possibly_stale", affected)
 	state.probeSoon = true
+	state.churnReopen = true
+	state.lastFootprint = -1
+	bounced := bounceAfterAutoRestart(st, cfg, logger, fresh.StartedAt.Unix())
+	if bounced != "" {
+		bounced = " Services: " + bounced + "."
+	}
 	// The auto_restart notification replaces the generic restart one for the new
 	// instance; claiming AlertRestart too keeps it from firing later.
 	_, _ = st.ClaimAlert(store.Alert{InstanceID: newInst.ID, Kind: AlertRestart, SentAt: after.Unix(), Detail: "auto-restart"})
 	raiseAlert(st, logger, notify, newInst.ID, AlertAutoRestart, after,
 		"restarted fseventsd",
-		fmt.Sprintf("Restarted fseventsd automatically (%s). New pid %d. %d processes are now possibly stale; run `stalewatch stale`.", d.Reason, fresh.PID, affected))
+		fmt.Sprintf("Restarted fseventsd automatically (%s). New pid %d. %d processes are now possibly stale; run `stalewatch stale`.%s", reason, fresh.PID, affected, bounced))
+}
+
+// busyNow takes the busy snapshot; on error it logs and reports not busy (the
+// restart then proceeds as it would without the quiet-moment rule).
+func busyNow(cfg config.Config, logger *slog.Logger) []autorestart.Busy {
+	matchers, err := autorestart.CompileBusy(cfg.AutoRestart.BusyPatterns)
+	if err != nil {
+		logger.Error("busy patterns invalid; not deferring", "err", err.Error())
+		return nil
+	}
+	snap, err := autorestart.Gather()
+	if err != nil {
+		logger.Error("busy snapshot failed; not deferring", "err", err.Error())
+		return nil
+	}
+	return autorestart.Classify(snap, matchers, cfg.AutoRestart.BusyLoadFraction, os.Getpid())
+}
+
+// recordDeferral stores the pending state and logs when the busy summary changed.
+func recordDeferral(st *store.Store, logger *slog.Logger, d autorestart.Decision, in autorestart.Input, now time.Time) {
+	if in.PendingSince == 0 {
+		_ = st.SetMeta(store.MetaAutoPendingSince, strconv.FormatInt(now.Unix(), 10))
+	}
+	_ = st.SetMeta(store.MetaAutoPendingTrigger, d.Trigger+": "+d.Reason)
+	summary := autorestart.Summary(in.Busy)
+	prev, _ := st.GetMeta(store.MetaAutoPendingBusy)
+	if summary == prev {
+		return
+	}
+	_ = st.SetMeta(store.MetaAutoPendingBusy, summary)
+	logger.Warn("auto-restart deferred: machine busy", "trigger", d.Trigger, "reason", d.Reason, "busy", d.BusyReason,
+		"deferred_s", d.DeferredSeconds, "max_defer_s", in.Cfg.MaxDeferSeconds)
+}
+
+// clearPending forgets a deferred restart.
+func clearPending(st *store.Store, logger *slog.Logger) {
+	for _, k := range []string{store.MetaAutoPendingSince, store.MetaAutoPendingTrigger, store.MetaAutoPendingBusy} {
+		if err := st.SetMeta(k, ""); err != nil {
+			logger.Error("clear pending auto-restart failed", "key", k, "err", err.Error())
+		}
+	}
 }

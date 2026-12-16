@@ -1,0 +1,169 @@
+// churn.go is the daemon side of churn attribution: it owns the churn FSEvents
+// stream, feeds its events into a churn.Aggregator from one goroutine, flushes
+// the aggregate every churn.interval_seconds into the store (one row per bucket
+// and subtree, never one per event), and re-opens the stream after an fseventsd
+// restart, recording the gap. The attribution logic lives in internal/churn.
+//
+// Why re-open after a restart: a stream that predates an fseventsd restart may
+// be deaf (that is the bug stalewatch tracks), so the daemon never trusts it
+// across one. Events between the new fseventsd starting and the re-open are not
+// seen; that window is stored in churn_gaps so `stalewatch churn` can say so
+// rather than silently under-count.
+package daemon
+
+import (
+	"log/slog"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/andymboyle/stalewatch/internal/churn"
+	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/procs"
+	"github.com/andymboyle/stalewatch/internal/store"
+)
+
+// churnState is the daemon's churn stream plus its aggregator. mu guards agg,
+// which the feeder goroutine writes and flushChurn reads.
+type churnState struct {
+	mu        sync.Mutex
+	agg       *churn.Aggregator
+	stream    *churn.Stream
+	roots     []string
+	exclude   []string
+	lastFlush time.Time
+	// downSince is when the stream stopped listening (0 when it is open); the
+	// next successful open records the gap from then.
+	downSince  int64
+	downReason string
+}
+
+// startChurn builds the aggregator and opens the stream. Returns nil when churn
+// is disabled. An open failure leaves the stream nil; reopenChurnIfDown retries.
+func startChurn(cfg config.Config, logger *slog.Logger, now time.Time) *churnState {
+	if !cfg.Churn.Enabled {
+		logger.Info("churn attribution disabled (churn.enabled is false)")
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	cs := &churnState{lastFlush: now}
+	for _, r := range cfg.Churn.Roots {
+		cs.roots = append(cs.roots, config.ExpandHome(r, home))
+	}
+	for _, e := range cfg.Churn.Exclude {
+		cs.exclude = append(cs.exclude, config.ExpandHome(e, home))
+	}
+	settings := churn.Settings{Roots: cs.roots, Exclude: cs.exclude, HeavySubtrees: cfg.Churn.HeavySubtrees, MaxKeys: cfg.Churn.MaxBuckets}
+	cs.agg = churn.NewAggregator(settings, procs.WorktreeRoot, now)
+	openChurnStream(cfg, logger, cs, now)
+	return cs
+}
+
+// openChurnStream opens the stream and starts its feeder goroutine. On failure
+// it marks the stream down (keeping an earlier downSince).
+func openChurnStream(cfg config.Config, logger *slog.Logger, cs *churnState, now time.Time) bool {
+	s, err := churn.Open(cs.roots, cs.exclude, cfg.Churn.LatencySeconds, cfg.Churn.QueueSize)
+	if err != nil {
+		logger.Error("open churn stream failed", "err", err.Error(), "roots", cs.roots)
+		if cs.downSince == 0 {
+			cs.downSince, cs.downReason = now.Unix(), "churn stream open failed"
+		}
+		return false
+	}
+	cs.stream = s
+	go func() {
+		for ev := range s.Events() {
+			cs.mu.Lock()
+			cs.agg.Add(ev)
+			cs.mu.Unlock()
+		}
+	}()
+	logger.Info("churn stream opened", "roots", cs.roots, "exclude", cs.exclude, "latency_s", cfg.Churn.LatencySeconds)
+	return true
+}
+
+// restartChurn handles a detected fseventsd restart: flush what was counted,
+// close the possibly-deaf stream, re-open it, and record the gap from the new
+// instance's start until now.
+func restartChurn(st *store.Store, cfg config.Config, logger *slog.Logger, cs *churnState, instStartedAt int64, now time.Time) {
+	if cs == nil {
+		return
+	}
+	flushChurn(st, logger, cs, now)
+	if cs.stream != nil {
+		cs.stream.Close()
+		cs.stream = nil
+	}
+	if cs.downSince == 0 || instStartedAt < cs.downSince {
+		cs.downSince, cs.downReason = instStartedAt, "fseventsd restarted; churn stream re-opened"
+	}
+	reopenChurnIfDown(st, cfg, logger, cs, now)
+}
+
+// reopenChurnIfDown retries a down stream and, once open, records the gap.
+func reopenChurnIfDown(st *store.Store, cfg config.Config, logger *slog.Logger, cs *churnState, now time.Time) {
+	if cs == nil || cs.stream != nil {
+		return
+	}
+	if !openChurnStream(cfg, logger, cs, now) {
+		return
+	}
+	if err := st.InsertChurnGap(cs.downSince, now.Unix(), cs.downReason); err != nil {
+		logger.Error("record churn gap failed", "err", err.Error())
+	}
+	logger.Warn("churn gap recorded", "from", time.Unix(cs.downSince, 0).Format(time.RFC3339), "to", now.Format(time.RFC3339),
+		"seconds", now.Unix()-cs.downSince, "reason", cs.downReason)
+	cs.downSince, cs.downReason = 0, ""
+}
+
+// maybeFlushChurn flushes when the interval has elapsed.
+func maybeFlushChurn(st *store.Store, cfg config.Config, logger *slog.Logger, cs *churnState, now time.Time) {
+	if cs == nil || now.Sub(cs.lastFlush) < time.Duration(cfg.Churn.IntervalSeconds)*time.Second {
+		return
+	}
+	flushChurn(st, logger, cs, now)
+}
+
+// flushChurn stores the current interval and starts the next one.
+func flushChurn(st *store.Store, logger *slog.Logger, cs *churnState, now time.Time) {
+	cs.mu.Lock()
+	if cs.stream != nil {
+		cs.agg.NoteDropped(cs.stream.TakeDropped())
+	}
+	iv := cs.agg.Flush(now)
+	cs.mu.Unlock()
+	cs.lastFlush = now
+
+	rows := make([]store.ChurnRow, 0, len(iv.Rows))
+	var created int64
+	for _, r := range iv.Rows {
+		rows = append(rows, store.ChurnRow{Bucket: r.Bucket, IsWorktree: r.IsWorktree, Subtree: r.Subtree, Created: r.Created,
+			Removed: r.Removed, Renamed: r.Renamed, Modified: r.Modified, NewWorktrees: r.NewWorktrees})
+		created += r.Created
+	}
+	header := store.ChurnInterval{StartedAt: iv.Start.Unix(), EndedAt: iv.End.Unix(), Events: iv.Events, Excluded: iv.Excluded,
+		MustScan: iv.MustScan, QueueDropped: iv.QueueDropped, Overflowed: iv.Overflowed}
+	if err := st.InsertChurnInterval(header, rows); err != nil {
+		logger.Error("store churn interval failed", "err", err.Error())
+		return
+	}
+	attrs := []any{"events", iv.Events, "created", created, "rows", len(rows), "excluded", iv.Excluded,
+		"must_scan", iv.MustScan, "queue_dropped", iv.QueueDropped, "overflowed", iv.Overflowed}
+	if len(iv.Rows) > 0 {
+		attrs = append(attrs, "top_bucket", iv.Rows[0].Bucket, "top_subtree", iv.Rows[0].Subtree, "top_created", iv.Rows[0].Created)
+	}
+	logger.Info("churn interval stored", attrs...)
+}
+
+// stopChurn flushes the partial interval and closes the stream on shutdown.
+func stopChurn(st *store.Store, logger *slog.Logger, cs *churnState) {
+	if cs == nil {
+		return
+	}
+	flushChurn(st, logger, cs, time.Now())
+	if cs.stream != nil {
+		cs.stream.Close()
+		cs.stream = nil
+	}
+	logger.Info("churn stream closed", "why", "daemon stopping")
+}

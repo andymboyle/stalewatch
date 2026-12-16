@@ -5,7 +5,11 @@
 //	daemon             internal/daemon   poll loop, the only database writer
 //	status/stale/      internal/report   read-only views (text or --json)
 //	clients/history
-//	restart            internal/restart  confirmed `sudo killall fseventsd` + checklist
+//	restart            internal/restart  confirmed `sudo killall fseventsd` + checklist,
+//	                                     busy check, optional service bounce
+//	churn              internal/report   which directories create the most new paths
+//	services           internal/report,  declared services: list, check, bounce
+//	                   internal/services
 //	install/uninstall  internal/launchd  per-user LaunchAgent (and --purge)
 //	doctor             internal/doctor   read-only self-check
 //	setup claude-code  internal/claudesetup  hooks + status line in ~/.claude/settings.json
@@ -42,6 +46,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/andymboyle/stalewatch/internal/classify"
@@ -49,11 +54,13 @@ import (
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/daemon"
 	"github.com/andymboyle/stalewatch/internal/doctor"
+	"github.com/andymboyle/stalewatch/internal/fseventsd"
 	"github.com/andymboyle/stalewatch/internal/helper"
 	"github.com/andymboyle/stalewatch/internal/hook"
 	"github.com/andymboyle/stalewatch/internal/launchd"
 	"github.com/andymboyle/stalewatch/internal/report"
 	"github.com/andymboyle/stalewatch/internal/restart"
+	"github.com/andymboyle/stalewatch/internal/services"
 	"github.com/andymboyle/stalewatch/internal/session"
 	"github.com/andymboyle/stalewatch/internal/statusline"
 	"github.com/andymboyle/stalewatch/internal/store"
@@ -68,7 +75,13 @@ Usage:
   stalewatch clients [--json]            latest FSEvents client dump from the unified log
   stalewatch history [--json] [--hours N]  restarts, memory and string-table series
   stalewatch doctor [--json]             read-only self-check: what works, what does not, how to fix it
-  stalewatch restart                     confirm, sudo killall fseventsd, print what to bounce
+  stalewatch restart [--bounce] [--dry-run]  confirm, sudo killall fseventsd, print what to bounce;
+                                         --bounce runs the declared services after; --dry-run changes nothing
+  stalewatch churn [--since 24h] [--top N] [--json]  directories creating the most new paths
+  stalewatch services [--json]           declared services and their last bounce outcome
+  stalewatch services check              validate the declarations without running anything
+  stalewatch services bounce             run the declared services now, judged against the current
+                                         fseventsd instance (never restarts fseventsd)
   stalewatch daemon                      run the poll loop in the foreground (launchd runs this)
   stalewatch install [--bin-dir D] [--link-dir D] [--skip-launchctl]
                                          install and load the LaunchAgent (creates the config)
@@ -137,10 +150,31 @@ func run(cmd string, args []string) int {
 			return 2
 		}
 		return runDoctor(paths, *asJSON)
+	case "churn":
+		fs := flag.NewFlagSet("churn", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "print JSON")
+		since := fs.Duration("since", 24*time.Hour, "window, e.g. 1h, 24h")
+		top := fs.Int("top", 10, "number of buckets to show")
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
+		return runChurn(paths, *asJSON, *since, *top)
+	case "services":
+		return runServices(paths, args)
 	case "restart":
-		// restart needs no thresholds; an invalid config must not block it.
-		cfg, _ := config.LoadWithFallback(paths.ConfigPath, "")
-		err := restart.Run(cfg, paths, os.Stdin, os.Stdout)
+		fs := flag.NewFlagSet("restart", flag.ContinueOnError)
+		bounce := fs.Bool("bounce", false, "bounce the declared services after the restart")
+		dryRun := fs.Bool("dry-run", false, "show what would be affected, busy and bounced; restart nothing")
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
+		// An invalid config must not block a restart; the defaults (no services,
+		// default busy patterns) are used instead and the problem is shown.
+		cfg, problem := config.LoadWithFallback(paths.ConfigPath, "")
+		if problem != nil {
+			fmt.Fprintf(os.Stderr, "stalewatch: warning: %v; using defaults\n", problem)
+		}
+		err := restart.Run(cfg, paths, os.Stdin, os.Stdout, restart.Options{Bounce: *bounce, DryRun: *dryRun})
 		if errors.Is(err, restart.ErrAborted) {
 			return 1
 		}
@@ -504,6 +538,95 @@ func runView(cmd string, paths config.Paths, asJSON bool, hours int) int {
 		} else {
 			report.RenderHistory(os.Stdout, r)
 		}
+	}
+	return 0
+}
+
+// runChurn prints `stalewatch churn`. It needs only the live fseventsd instance
+// (for the correlation numbers), so it skips GatherLive's process list and
+// helper check.
+func runChurn(paths config.Paths, asJSON bool, since time.Duration, top int) int {
+	inst, err := fseventsd.CurrentInstance()
+	if err != nil {
+		return failView("churn", asJSON, err)
+	}
+	live := report.Live{Now: time.Now(), Instance: inst}
+	st, err := store.OpenReader(paths.DBPath)
+	if err != nil {
+		return failView("churn", asJSON, err)
+	}
+	defer st.Close()
+	r, err := report.BuildChurn(st, live, since, top)
+	if err != nil {
+		return failView("churn", asJSON, err)
+	}
+	if asJSON {
+		printJSON(os.Stdout, r)
+	} else {
+		report.RenderChurn(os.Stdout, r)
+	}
+	return 0
+}
+
+// runServices handles `stalewatch services [--json]`, `services check` and
+// `services bounce`. check exits 1 when the config or a declaration has a
+// problem; bounce refuses to run from an invalid config (it would otherwise run
+// no services at all, silently).
+func runServices(paths config.Paths, args []string) int {
+	if len(args) > 0 && args[0] == "check" {
+		cfg, err := config.Check(paths.ConfigPath)
+		if err != nil {
+			fmt.Printf("config invalid: %v\n", err)
+			return 1
+		}
+		home, _ := os.UserHomeDir()
+		problems := services.Check(cfg.Services, home)
+		fmt.Printf("%d services declared; config shape valid (checked when the config loaded)\n", len(cfg.Services))
+		failed := false
+		for _, p := range problems {
+			fmt.Println("  " + p)
+			if !strings.Contains(p, "note:") {
+				failed = true
+			}
+		}
+		if failed {
+			return 1
+		}
+		return 0
+	}
+	cfg, problem := config.LoadWithFallback(paths.ConfigPath, "")
+	if len(args) > 0 && args[0] == "bounce" {
+		if problem != nil {
+			return fail(problem)
+		}
+		if err := restart.BounceNow(cfg, paths, os.Stdout); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
+	fs := flag.NewFlagSet("services", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if problem != nil {
+		fmt.Fprintf(os.Stderr, "stalewatch: warning: %v; listing the default (empty) services\n", problem)
+	}
+	st, err := store.OpenReader(paths.DBPath)
+	if err != nil && !errors.Is(err, store.ErrNoDatabase) {
+		return failView("services", *asJSON, err)
+	}
+	if st != nil {
+		defer st.Close()
+	}
+	r, err := report.BuildServices(st, cfg, time.Now())
+	if err != nil {
+		return failView("services", *asJSON, err)
+	}
+	if *asJSON {
+		printJSON(os.Stdout, r)
+	} else {
+		report.RenderServices(os.Stdout, r)
 	}
 	return 0
 }

@@ -3,7 +3,7 @@
 //
 // Decide is a pure function of the config and what the daemon observed this
 // poll, so every combination (enabled, helper present, thresholds, min interval,
-// each trigger) is table-tested. Execute does the side effects through injected
+// each trigger, the quiet-moment deferral) is table-tested. Execute does the side effects through injected
 // functions, so no test ever runs sudo or killall. The daemon (the only database
 // writer) records the outcome and sends the notification.
 package autorestart
@@ -23,6 +23,13 @@ const (
 	ActionRestart     = "restart"      // run the restart now
 	ActionNoHelper    = "no_helper"    // a trigger fired but the sudoers helper is missing
 	ActionMinInterval = "min_interval" // a trigger fired but the last attempt is too recent
+	ActionDefer       = "defer"        // a trigger fired but the machine is busy; wait for quiet
+)
+
+// Why a deferred restart went ahead anyway (Decision.Forced).
+const (
+	ForcedMaxDefer    = "max_defer"    // waited max_defer_seconds already
+	ForcedMemoryLimit = "force_memory" // footprint at or above force_memory_bytes
 )
 
 // Trigger names, stored as the restart reason prefix and used in notifications.
@@ -32,9 +39,11 @@ const (
 	TriggerProbeFailures = "probe_failures"
 )
 
-// Input is what the daemon knows this poll. FootprintBytes is -1 when no sample
-// was taken this poll. LastAttemptAt is 0 when no automatic restart was ever
-// attempted.
+// Input is what the daemon knows this poll. FootprintBytes is the latest sample
+// of the current instance (-1 when none). LastAttemptAt is 0 when no automatic
+// restart was ever attempted. Busy is what currently looks busy (see busy.go);
+// PendingSince is when the current trigger was first deferred (0 when nothing
+// is pending).
 type Input struct {
 	Cfg                      config.AutoRestart
 	ProbeFailureThreshold    int
@@ -44,6 +53,8 @@ type Input struct {
 	ConsecutiveProbeFailures int
 	LastAttemptAt            int64
 	Now                      int64
+	Busy                     []Busy
+	PendingSince             int64
 }
 
 // Decision is Decide's answer. Trigger and Reason are set whenever a trigger
@@ -53,12 +64,20 @@ type Decision struct {
 	Action  string
 	Trigger string
 	Reason  string
+	// DeferredSeconds is how long the restart has been waiting for quiet (set on
+	// ActionDefer and on an ActionRestart that follows deferrals).
+	DeferredSeconds int64
+	// Forced is ForcedMaxDefer or ForcedMemoryLimit when a restart goes ahead
+	// although the machine is busy; "" otherwise.
+	Forced string
+	// BusyReason describes what is busy ("" when nothing is).
+	BusyReason string
 }
 
 // Decide applies the rules in a fixed order: disabled -> none; first firing
 // trigger (memory, then table too large, then probe failures); no trigger ->
 // none; helper missing -> no_helper; last attempt within min interval ->
-// min_interval; otherwise restart.
+// min_interval; then the quiet-moment rule (applyDefer); otherwise restart.
 func Decide(in Input) Decision {
 	if !in.Cfg.Enabled {
 		return Decision{Action: ActionNone}
@@ -84,8 +103,30 @@ func Decide(in Input) Decision {
 		d.Action = ActionMinInterval
 	default:
 		d.Action = ActionRestart
+		applyDefer(in, &d)
 	}
 	return d
+}
+
+// applyDefer turns a restart into a deferral while the machine is busy, unless
+// deferral is off, the hard memory ceiling is reached, or the restart has
+// already waited max_defer_seconds.
+func applyDefer(in Input, d *Decision) {
+	if in.PendingSince > 0 && in.Now >= in.PendingSince {
+		d.DeferredSeconds = in.Now - in.PendingSince
+	}
+	if !in.Cfg.DeferWhenBusy || len(in.Busy) == 0 {
+		return
+	}
+	d.BusyReason = Describe(in.Busy)
+	switch {
+	case in.Cfg.ForceMemoryBytes > 0 && in.FootprintBytes >= in.Cfg.ForceMemoryBytes:
+		d.Forced = ForcedMemoryLimit
+	case in.PendingSince > 0 && d.DeferredSeconds >= int64(in.Cfg.MaxDeferSeconds):
+		d.Forced = ForcedMaxDefer
+	default:
+		d.Action = ActionDefer
+	}
 }
 
 // Deps are Execute's side effects. Real runs pass helper.Kill bound to
