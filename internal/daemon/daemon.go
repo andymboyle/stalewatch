@@ -164,13 +164,27 @@ func Run(paths config.Paths, logger *slog.Logger) error {
 	defer stopChurn(st, logger, state.churn)
 	defer closeCanary(st, logger, state, "daemon stopping")
 	pollOnce(st, cfg, paths, logger, notify, state, time.Now())
+	sig := pollLoop(ticker.C, stop, time.Now, func(now time.Time) {
+		pollOnce(st, cfg, paths, logger, notify, state, now)
+	})
+	logger.Info("daemon stopping", "signal", sig.String())
+	return nil
+}
+
+// pollLoop calls poll once per tick until a signal arrives, and returns it.
+//
+// Each poll is stamped with clock() when it starts, never with the tick's own
+// time: a time.Ticker keeps one tick buffered while a poll runs, so after a slow
+// poll (a `log show` query can take minutes on a busy machine) the next tick
+// carries a time from minutes earlier. Stamping with it once recorded a new
+// fseventsd instance as first seen before it had started.
+func pollLoop(ticks <-chan time.Time, stop <-chan os.Signal, clock func() time.Time, poll func(now time.Time)) os.Signal {
 	for {
 		select {
 		case sig := <-stop:
-			logger.Info("daemon stopping", "signal", sig.String())
-			return nil
-		case t := <-ticker.C:
-			pollOnce(st, cfg, paths, logger, notify, state, t)
+			return sig
+		case <-ticks:
+			poll(clock())
 		}
 	}
 }

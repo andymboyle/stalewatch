@@ -202,3 +202,47 @@ func TestProbeCycleReplacesCanaryFromEarlierInstance(t *testing.T) {
 		t.Fatalf("canary replaced again without a restart: %d -> %d", second, state.canaryID)
 	}
 }
+
+// TestPollLoopStampsPollsWithClockNotTickTime reproduces the "seen before it
+// started" history bug: a tick buffered while a slow poll ran carries an old
+// time, and a new fseventsd that started during that poll was recorded with
+// first_seen = that old time, before its started_at. pollLoop must stamp each
+// poll with the clock when the poll starts.
+func TestPollLoopStampsPollsWithClockNotTickTime(t *testing.T) {
+	staleTick := time.Date(2026, 12, 15, 17, 46, 12, 0, time.Local)
+	pollStart := time.Date(2026, 12, 15, 17, 51, 7, 0, time.Local)
+	fseventsdStarted := time.Date(2026, 12, 15, 17, 49, 47, 0, time.Local)
+
+	ticks := make(chan time.Time, 1)
+	stop := make(chan os.Signal, 1)
+	ticks <- staleTick
+
+	st, err := store.OpenWriter(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var stamped []time.Time
+	sig := pollLoop(ticks, stop, func() time.Time { return pollStart }, func(now time.Time) {
+		stamped = append(stamped, now)
+		// What pollOnce does with its stamp: record the live instance.
+		if _, _, err := st.RecordInstance(65672, fseventsdStarted.Unix(), now.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		stop <- os.Interrupt
+	})
+	if sig != os.Interrupt {
+		t.Fatalf("returned %v", sig)
+	}
+	if len(stamped) != 1 || !stamped[0].Equal(pollStart) {
+		t.Fatalf("poll stamped with %v, want the clock time %v", stamped, pollStart)
+	}
+	inst, err := st.LatestInstance()
+	if err != nil || inst == nil {
+		t.Fatalf("latest instance: %v, %v", inst, err)
+	}
+	if inst.FirstSeen < inst.StartedAt {
+		t.Fatalf("first_seen %d is before started_at %d", inst.FirstSeen, inst.StartedAt)
+	}
+}
