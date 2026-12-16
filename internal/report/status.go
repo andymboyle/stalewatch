@@ -150,14 +150,14 @@ type StatusProbe struct {
 // CanaryAcrossRestart repeats CanaryAcross.Code and CanaryAcrossRestartText is
 // the full dated sentence status prints.
 type StatusProbes struct {
-	IntervalSeconds           int                 `json:"interval_seconds"`
-	Fresh                     *StatusProbe        `json:"fresh"`
-	Canary                    *StatusProbe        `json:"canary"`
-	SecondsSinceFreshSuccess  int64               `json:"seconds_since_fresh_success"`
-	SecondsSinceCanarySuccess int64               `json:"seconds_since_canary_success"`
-	ConsecutiveFreshFailures  int                 `json:"consecutive_fresh_failures"`
-	FailureThreshold          int                 `json:"failure_threshold"`
-	CanaryStream              *store.CanaryStream `json:"canary_stream"`
+	IntervalSeconds           int                     `json:"interval_seconds"`
+	Fresh                     *StatusProbe            `json:"fresh"`
+	Canary                    *StatusProbe            `json:"canary"`
+	SecondsSinceFreshSuccess  int64                   `json:"seconds_since_fresh_success"`
+	SecondsSinceCanarySuccess int64                   `json:"seconds_since_canary_success"`
+	ConsecutiveFreshFailures  int                     `json:"consecutive_fresh_failures"`
+	FailureThreshold          int                     `json:"failure_threshold"`
+	CanaryStream              *store.CanaryStream     `json:"canary_stream"`
 	CanaryAcross              probe.CanaryObservation `json:"canary_across"`
 	CanaryAcrossRestart       string                  `json:"canary_across_restart"`
 	CanaryAcrossRestartText   string                  `json:"canary_across_restart_text"`
