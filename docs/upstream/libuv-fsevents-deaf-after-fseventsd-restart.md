@@ -49,8 +49,9 @@ sh compat/native_repro.sh
 
 Results on macOS 14.6 (23G80, arm64), a new file created 5 s, 30 s and 90 s
 after the restart (dispatch and main run loop: three runs; dispatch with the
-main thread asleep and secondary-thread run loop: one run each; every run gave
-the same answer):
+main thread asleep and secondary-thread run loop: one harness run each, plus
+one later hand run of three variants with the same binary; every run gave the
+same answer):
 
 | variant | scheduling | before | after +5 s / +30 s / +90 s |
 |---|---|---|---|
@@ -67,7 +68,9 @@ loop and never a CFRunLoop.
 One more observed difference: right after the restart, the surviving streams
 receive an event with flags `0x5` (`MustScanSubDirs | KernelDropped`). The
 secondary-thread stream does not receive even that; its callback is never called
-again.
+again. In the hand run, each log after the restart read: dispatch (main asleep)
+and main run loop: one `0x5` event, then the new file (`0x18100`);
+secondary-thread run loop: nothing after the pre-restart file.
 
 ## Expected
 

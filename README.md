@@ -133,7 +133,22 @@ Exit 0 ok, 1 possibly stale or an alert, 2 error. `--pid N` asks whether
 process N is possibly affected.
 
 ```
-STATUS_SAMPLE
+fseventsd   pid 36245, started 2026-12-15 18:23:49 (up 7m)
+memory      4.2 MiB footprint (896.0 KiB compressed), sampled 19s ago
+growth      n/a over last hour, n/a over last day
+state log   string_table_count 23476940, num_clients 248 at 2026-12-13 13:17:47 (2d05h ago, previous instance pid 312)
+restart     last at 2026-12-15 18:23:49 (previous pid 65672, source external)
+alerts      memory>1.0 GiB: false, string_table>1000000: false, notified this instance: 1
+too large   0 "event table has grown too large" warnings this instance (never seen)
+probes      fresh ok 7ms 4m ago (last success 4m ago); canary ok 6ms 4m ago (last success 4m ago)
+canary      now: stream #12 open since 2026-12-15 18:26:21 under fseventsd pid 36245 (daemon_start)
+            across: fseventsd restart at 2026-12-15 18:23:49 (pid 65672 -> 36245): stream #10 (opened 2026-12-15 18:20:07) kept receiving events (first probe after it at 2026-12-15 18:24:07)
+auto        helper installed: yes; auto-restart: disabled; last 2026-12-15 16:55:16 (memory: fseventsd footprint 4.5 MiB >= 1.0 MiB)
+churn       top source last hour: ~/src/project (46793 of 47973 new paths; see `stalewatch churn`)
+daemon      pid 37722, last poll 19s ago (fresh)
+processes   47 tracked alive, 47 started before fseventsd: 37 expected deaf, 9 unknown, 1 expected fine (run `stalewatch stale`)
+verdict     possibly_stale (exit 1)
+  - 47 tracked processes started before the current fseventsd instance: 37 expected deaf, 9 unknown, 1 expected fine (see `stalewatch stale`)
 ```
 
 The `canary` lines are two separate things: `now` is the canary stream open at
@@ -147,7 +162,29 @@ current `fseventsd`, grouped by terminal and git worktree, each with its
 expected behaviour and the signal its runtime was recognised by.
 
 ```
-STALE_SAMPLE
+fseventsd pid 36245 started 2026-12-15 18:23:49. 47 tracked processes started before it: 37 expected deaf, 9 unknown, 1 expected fine.
+hint: These processes started before the current fseventsd instance. Those expected deaf run on a runtime whose file watchers were observed to stop receiving events after a restart (see docs/COMPATIBILITY.md); restart the ones that rely on file events. Unknown means not measured; survives means observed to keep working.
+
+[expected deaf] [tty ttys002] (no git worktree)
+   26478  claude         deaf     bun    age 11d01h  claude
+          runtime: Bun single-file executable (claude.exe has a __BUN segment)
+
+[expected deaf] [tty ttys004] (no git worktree)
+   13259  node           deaf     node   age 1d20h   node /opt/homebrew/bin/typescript-language-server --stdio
+          runtime: executable node
+...
+[expected unknown] [tty ??] (no git worktree)
+    6193  Finder         unknown  other  age 9d00h   /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+          runtime: executable Finder is not a recognised runtime
+...
+[expected survives] [tty ??] (no git worktree)
+    8094  OrbStack Help~ survives go     age 5d20h   /Applications/OrbStack.app/Contents/Frameworks/OrbStack Helper.app/Contents/MacO...
+          runtime: Go binary (OrbStack Helper carries Go build info)
+
+evidence by runtime:
+  bun     deaf     macOS 14.6 (23G80), 3 harness runs: bun fs.watch (recursive and directory) stopped hearing changes
+  go      survives macOS 14.6 (23G80), 3 harness runs: fsnotify (kqueue) and TypeScript 7 tsc --watch kept working; FSEvents on a dispatch queue (stalewatch's own probe) kept working
+  ...
 ```
 
 `stalewatch churn [--json] [--since D] [--top N]` - which directories created
@@ -165,14 +202,30 @@ CHURN_SAMPLE
 logged (who is watching what, and how many events are queued).
 
 ```
-CLIENTS_SAMPLE
+Client state logged 2026-12-15 17:04:57 (1h26m ago) by EARLIER fseventsd instance pid 70658; 37 clients.
+Point-in-time record logged by fseventsd itself; it cannot be refreshed on demand without root.
+
+    PID  NAME                      QUEUED       MAX      ALLOC EXCL  PATHS
+  70658  fseventsd                   6386      8192    1.0 MiB    0  /
+   6193  Finder                        15       460    2.4 KiB    0  ~/Library/Containers
+  71047  stalewatch                     5       460      540 B    0  ~/Library/Application Support/stalewatch/probe
+    778  Dock                           9       460      345 B    0  Applications
+...
 ```
 
 `stalewatch history [--json] [--hours N]` - observed restarts with their
 cause, and the memory and `string_table_count` series.
 
 ```
-HISTORY_SAMPLE
+fseventsd instances observed by stalewatch:
+  pid 65107   started 2026-12-15 16:48:33  seen 2026-12-15 16:48:42 .. 2026-12-15 16:55:07  RESTART, source manual: stalewatch restart
+  pid 80936   started 2026-12-15 17:44:50  seen 2026-12-15 17:45:12 .. 2026-12-15 17:45:42  RESTART, source external
+  pid 36245   started 2026-12-15 18:23:49  seen 2026-12-15 18:24:07 .. 2026-12-15 18:25:07  RESTART, source external
+...
+string_table_count (leak indicator):
+  2026-12-09 14:02:40  pid 312     string_table       2030  clients   64
+  2026-12-12 06:41:17  pid 312     string_table    6371641  clients  252
+  2026-12-13 13:17:47  pid 312     string_table   23476940  clients  248
 ```
 
 `stalewatch restart [--bounce] [--dry-run]` - asks for confirmation, runs
@@ -182,7 +235,21 @@ declared services; `--dry-run` shows what would be affected, whether the
 machine looks busy and what would be bounced, and changes nothing:
 
 ```
-DRYRUN_SAMPLE
+fseventsd pid 36245, started 2026-12-15 18:23:49 (up 7m)
+memory footprint 4.2 MiB (1.0 MiB compressed)
+
+After the restart these 38 tracked processes will be possibly stale:
+
+[expected deaf] [tty ttys002] (no git worktree)
+   26478  claude         deaf     bun    age 11d01h  claude
+          runtime: Bun single-file executable (claude.exe has a __BUN segment)
+...
+Nothing looks busy (no build, test or install running; 1-min load 19.4 on 14 cores).
+Quiet-moment rule (simulated memory trigger): an automatic restart now would go ahead (nothing busy).
+
+No services declared (config key "services"); nothing would be bounced.
+
+Dry run: fseventsd was not restarted and nothing was run.
 ```
 
 `stalewatch services [--json]`, `services check`, `services bounce` - see
@@ -248,10 +315,20 @@ default 60); see [SECURITY.md](SECURITY.md).
 
 ```
 $ stalewatch services check
-SERVICES_CHECK_SAMPLE
+2 services declared; config shape valid (checked when the config loaded)
+  services "api (launchd)": note: no match pattern, so it is bounced after every restart
 
 $ stalewatch services
-SERVICES_SAMPLE
+bounce after automatic restarts: false (auto_restart.bounce_services)
+web dev server
+  restart: tmux respawn-pane -k -t web:0
+  dir:     ~/src/web
+  match:   vite
+  verify:  curl -fsS http://localhost:5173 >/dev/null
+  last:    never bounced
+api (launchd)
+  restart: launchctl kickstart -k gui/$(id -u)/com.example.api
+  last:    never bounced
 ```
 
 `stalewatch restart --bounce` bounces them after a manual restart, `stalewatch
