@@ -351,7 +351,7 @@ func checkChurn(st *store.Store, cfg config.Config, env Env) Check {
 		c.Status, c.Detail, c.Fix = Warn, "enabled in config, but the running daemon has churn off", "restart the daemon: launchctl kickstart -k gui/"+strconv.Itoa(env.UID)+"/"+launchd.Label
 		return c
 	case "down":
-		c.Status, c.Detail, c.Fix = Fail, "churn stream down since "+ago(env.Now, since)+": "+reason, "the daemon retries every poll; see "+env.Paths.LogPath
+		c.Status, c.Detail, c.Fix = Fail, "churn stream down for "+format.HumanDuration(env.Now.Sub(time.Unix(since, 0)))+": "+reason, "the daemon retries every poll; see "+env.Paths.LogPath
 		return c
 	}
 	sum, err := st.ChurnSummarySince(since)
@@ -363,13 +363,13 @@ func checkChurn(st *store.Store, cfg config.Config, env Env) Check {
 	late := interval + 3*int64(cfg.PollIntervalSeconds)
 	switch {
 	case sum.Intervals == 0 && env.Now.Unix()-since <= late:
-		c.Status, c.Detail = Pass, fmt.Sprintf("stream open since %s; first interval due within %s", ago(env.Now, since), format.HumanDuration(time.Duration(interval)*time.Second))
+		c.Status, c.Detail = Pass, fmt.Sprintf("stream open for %s; first interval due within %s", format.HumanDuration(env.Now.Sub(time.Unix(since, 0))), format.HumanDuration(time.Duration(interval)*time.Second))
 	case sum.Intervals == 0:
-		c.Status, c.Detail, c.Fix = Warn, "stream open since "+ago(env.Now, since)+", but no churn interval stored since", "see "+env.Paths.LogPath
+		c.Status, c.Detail, c.Fix = Warn, "stream open for "+format.HumanDuration(env.Now.Sub(time.Unix(since, 0)))+", but no churn interval stored yet", "see "+env.Paths.LogPath
 	case env.Now.Unix()-sum.LastAt > late:
 		c.Status, c.Detail, c.Fix = Warn, "stream open, but the last churn interval was stored "+ago(env.Now, sum.LastAt), "see "+env.Paths.LogPath
 	default:
-		c.Status, c.Detail = Pass, fmt.Sprintf("stream open since %s; %d intervals stored since, last %s (%d events)", ago(env.Now, since), sum.Intervals, ago(env.Now, sum.LastAt), sum.Events)
+		c.Status, c.Detail = Pass, fmt.Sprintf("stream open for %s; %d intervals stored since it opened, last %s (%d events)", format.HumanDuration(env.Now.Sub(time.Unix(since, 0))), sum.Intervals, ago(env.Now, sum.LastAt), sum.Events)
 	}
 	return c
 }
