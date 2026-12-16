@@ -125,7 +125,23 @@ shortened (`...`), with user names, paths and project names replaced.
 the fix. Exit 0 when nothing failed, 1 otherwise.
 
 ```
-DOCTOR_SAMPLE
+stalewatch doctor (stalewatch dev (commit ba64977, built 2026-12-16T00:25:56Z))
+
+pass  macOS            macOS 14.6 (tested)
+pass  daemon installed /Users/me/Library/LaunchAgents/dev.stalewatch.daemon.plist runs /Users/me/.local/bin/stalewatch
+pass  daemon loaded    gui/501/dev.stalewatch.daemon is loaded
+pass  database         /Users/me/Library/Application Support/stalewatch/stalewatch.db readable, schema current
+pass  daemon fresh     last poll 4s ago
+pass  fseventsd        pid 36245, memory footprint 4.4 MiB (read with top)
+pass  state log        log readable (last query 34s ago); last state record 2d05h ago, string_table_count 23476940
+pass  delivery probe   last probe 4s ago delivered in 12 ms
+pass  churn            stream open for 16m; 3 intervals stored since it opened, last 4s ago (740 events)
+pass  services         none declared (optional: services in config.json, see stalewatch services check)
+pass  auto-restart     off (default); sudoers helper installed, so stalewatch restart needs no password
+pass  Claude Code      SessionStart and UserPromptSubmit hooks and status line set
+pass  config           /Users/me/.config/stalewatch/config.json is valid
+
+0 failed, 0 warnings (exit 0)
 ```
 
 `stalewatch status [--json] [--pid N]` - `fseventsd` health and a verdict.
@@ -195,7 +211,36 @@ correlation, not proof: stalewatch sees what was sent to `fseventsd`, not what
 it keeps.
 
 ```
-CHURN_SAMPLE
+churn since 2026-12-15 18:22:25 (20m window)
+coverage    4 intervals, 18m observed, 1109 events (0 excluded)
+gap         2026-12-15 18:23:49 .. 2026-12-15 18:24:07 (18s): fseventsd restarted; churn stream re-opened
+total       395 new paths, 190 removed, 453 renamed, 491 modified
+
+ new paths  share  bucket (subtree breakdown)
+       103  26.1%  ~/.npm [dir]
+                   tmp +71/-0, (other) +32/-22
+        94  23.8%  ~/.claude [dir]
+                   (other) +94/-50
+        79  20.0%  ~/src/stalewatch [worktree]
+                   .git +72/-38, dist +4/-2, (other) +3/-1
+        56  14.2%  ~ [dir]
+                   (other) +56/-27
+        50  12.7%  ~/.stalewatch-churn-check [dir]
+                   (other) +50/-50
+         8   2.0%  ~/.app-a [dir]
+                   (other) +8/-0
+         3   0.8%  ~/go [dir]
+                   (other) +3/-0
+         2   0.5%  ~/.app-b [dir]
+                   (other) +2/-0
+         0   0.0%  ~/src [dir]
+         0   0.0%  ~/src/web.feature-branch [worktree]
+                   ... and 1 more buckets (--top N)
+
+fseventsd pid 36245 over the same window (correlation, not proof: these are fseventsd's own numbers over the same window; stalewatch cannot see which paths fseventsd retains):
+  1 restarts in this window; figures below cover the current instance only
+  memory footprint      3.7 MiB -> 4.3 MiB
+  string_table_count    no state records from the current instance in this window
 ```
 
 `stalewatch clients [--json]` - the latest FSEvents client dump `fseventsd`
@@ -431,7 +476,13 @@ days (configurable) is pruned. Details and paths are in
 - Reading `fseventsd` memory uses `top`, which costs about 0.75 s of CPU per
   sample; reading the log costs 1-2 s of CPU per query (more on a busy machine).
   Both run on slower intervals than the main 30 s poll.
-- CHURN_COST_SENTENCE
+- Churn attribution keeps one FSEvents stream over your home directory open
+  all the time. Measured with it on (default settings, a busy machine with a
+  load average around 20): the daemon process itself used 0.51 s of CPU in its
+  first 16 minutes and about 21 MB resident memory. The larger cost is the
+  `log` and `top` subprocesses above, which run with or without churn. When a
+  burst outruns the event queue, an interval is marked `overflowed` and its
+  counts are a lower bound. Set `"churn": {"enabled": false}` to turn it off.
 - Only processes of the current user are tracked.
 
 ## Help test other macOS versions
