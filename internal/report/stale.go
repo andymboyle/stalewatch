@@ -96,13 +96,16 @@ func RenderStale(w io.Writer, r StaleReport) {
 	fmt.Fprintf(w, "hint: %s\n", r.Hint)
 	RenderGroups(w, r.Groups)
 	fmt.Fprintln(w, "\nevidence by runtime:")
+	// One line per runtime and expectation: a runtime can carry two (a Go binary
+	// that uses FSEvents is unknown, other Go binaries survive).
 	seen := map[string]bool{}
 	for _, g := range r.Groups {
 		for _, p := range g.Processes {
-			if seen[p.Runtime] {
+			key := p.Runtime + "/" + p.Expectation
+			if seen[key] {
 				continue
 			}
-			seen[p.Runtime] = true
+			seen[key] = true
 			fmt.Fprintf(w, "  %-7s %-8s %s\n", p.Runtime, p.Expectation, p.ExpectationEvidence)
 		}
 	}

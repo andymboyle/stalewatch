@@ -80,6 +80,13 @@ never re-registers.
 Watchers that do not use FSEvents at all are unaffected: Go fsnotify (kqueue),
 `fs.watchFile` (stat polling) and TypeScript 7's `tsc --watch`.
 
+Go programs that use FSEvents through cgo (for example with
+`github.com/fsnotify/fsevents`, which delivers on a dispatch queue) are not
+measured yet. The harness has a watcher for that library (`go-fsevents`); until a
+run records it, stalewatch classifies a Go binary that imports FSEventStream*
+symbols, or lists a module known to wrap FSEvents in its build info, as `unknown`
+rather than `survives`.
+
 stalewatch's own long-lived streams, the canary probe stream (`internal/probe`) and
 the churn stream (`internal/churn`), are delivered on private dispatch queues, the
 shape that survived here, and the daemon still re-opens both after every restart it

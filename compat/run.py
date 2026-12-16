@@ -113,6 +113,8 @@ WATCHERS = [
      "mechanism": "FSEvents (watchdog C extension)", "needs": ["uv"]},
     {"id": "go-fsnotify", "runtime": "go", "library": "fsnotify",
      "mechanism": "kqueue (control)", "needs": ["go"]},
+    {"id": "go-fsevents", "runtime": "go", "library": "fsnotify/fsevents",
+     "mechanism": "FSEvents via cgo, dispatch queue", "needs": ["go-fsevents"]},
     {"id": "native-fsevents-dispatch", "runtime": "native", "library": "CoreServices FSEvents",
      "mechanism": "FSEvents, dispatch queue, main thread in dispatch_main", "needs": ["cc"]},
     {"id": "native-fsevents-dispatch-nomain", "runtime": "native", "library": "CoreServices FSEvents",
@@ -162,6 +164,8 @@ def watcher_argv(w, d, logpath, ctx):
                 os.path.join(js, "py_watchdog.py"), d, logpath]
     if i == "go-fsnotify":
         return [ctx["builds"]["go-fsnotify"], d, logpath]
+    if i == "go-fsevents":
+        return [ctx["builds"]["go-fsevents"], d, logpath]
     if i.startswith("native-fsevents-"):
         return [ctx["builds"]["fsevents_native"], d, logpath, i[len("native-fsevents-"):]]
     if i == "fswatch":
@@ -204,7 +208,8 @@ def install_js(cache_dir):
 
 
 def build_helpers(cache_dir):
-    """Compile the native FSEvents helper (cc) and the Go fsnotify helper (go).
+    """Compile the native FSEvents helper (cc) and the Go helpers (go): fsnotify,
+    and fsnotify/fsevents (cgo, so it also needs the C compiler).
     Returns {name: binary path} for the ones that built."""
     builds = {}
     if shutil.which("cc"):
@@ -223,6 +228,14 @@ def build_helpers(cache_dir):
             builds["go-fsnotify"] = out
         else:
             log(f"go build failed: {r.stderr.strip()[-400:]}")
+        out = os.path.join(cache_dir, "go-fsevents")
+        r = subprocess.run(["go", "build", "-o", out, "."], cwd=os.path.join(WATCHERS_SRC, "go-fsevents"),
+                           env={**os.environ, "CGO_ENABLED": "1", "CGO_CFLAGS": "-Wno-deprecated-declarations"},
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            builds["go-fsevents"] = out
+        else:
+            log(f"go build (fsevents, cgo) failed: {r.stderr.strip()[-400:]}")
     return builds
 
 
@@ -239,6 +252,9 @@ def missing_need(w, ctx):
         elif need == "go":
             if "go-fsnotify" not in ctx["builds"]:
                 return "go not installed"
+        elif need == "go-fsevents":
+            if "go-fsevents" not in ctx["builds"]:
+                return "go with cgo (a C compiler) not available, or the build failed"
         elif shutil.which(need) is None:
             return f"{need} not installed"
     return ""
@@ -276,6 +292,11 @@ def versions_for(w, ctx):
         with open(os.path.join(WATCHERS_SRC, "go-fsnotify", "go.mod")) as f:
             m = re.search(r"github.com/fsnotify/fsnotify (v\S+)", f.read())
         v["fsnotify"] = m.group(1) if m else ""
+    if w["id"] == "go-fsevents":
+        v["go"] = run_text(["go", "env", "GOVERSION"])
+        with open(os.path.join(WATCHERS_SRC, "go-fsevents", "go.mod")) as f:
+            m = re.search(r"github.com/fsnotify/fsevents (v\S+)", f.read())
+        v["fsevents"] = m.group(1) if m else ""
     if w["runtime"] == "native" and w["id"].startswith("native-"):
         v["cc"] = run_text(["cc", "--version"]).split("\n")[0]
     if w["id"] == "fswatch":

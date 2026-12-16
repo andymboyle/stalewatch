@@ -23,6 +23,15 @@
 //     (compat/run.py, docs/COMPATIBILITY.md) it rests on; regenerate the rows
 //     when new results arrive.
 //
+// One exception to the table: the Go row says `survives` because Go's usual
+// watcher (fsnotify) uses kqueue. A Go binary that shows a sign of using FSEvents
+// through cgo (it imports FSEventStream* symbols, or its build info lists a module
+// that wraps FSEvents) is `unknown` instead: whether its streams survive depends
+// on where they are scheduled, which is not visible from outside, and no such
+// program has been measured. stalewatch itself is such a binary (its streams are
+// on dispatch queues and measured to survive), which is why these are unknown,
+// not deaf.
+//
 // Why the runtime decides (shown on macOS 14.6, see docs/COMPATIBILITY.md): an
 // FSEvents stream scheduled on a secondary thread's CFRunLoop, the shape libuv
 // uses, goes permanently deaf across a restart; streams on a dispatch queue or the
@@ -76,7 +85,7 @@ var Rules = []Rule{
 	{FamilyNode, Deaf, "macOS 14.6 (23G80), 3 harness runs: node fs.watch (recursive and directory), chokidar 6 and 3, @parcel/watcher, vite 8 and tsc 5 all stopped hearing changes; only fs.watchFile polling kept working"},
 	{FamilyBun, Deaf, "macOS 14.6 (23G80), 3 harness runs: bun fs.watch (recursive and directory) stopped hearing changes"},
 	{FamilyPython, Deaf, "macOS 14.6 (23G80), 2 harness runs: watchdog's FSEvents observer stopped hearing changes"},
-	{FamilyGo, Survives, "macOS 14.6 (23G80), 3 harness runs: fsnotify (kqueue) and TypeScript 7 tsc --watch kept working; FSEvents on a dispatch queue (stalewatch's own probe) kept working"},
+	{FamilyGo, Survives, "Go binaries with no sign of FSEvents use; macOS 14.6 (23G80), 3 harness runs: fsnotify (kqueue) and TypeScript 7 tsc --watch kept working; FSEvents on a dispatch queue (stalewatch's own probe) kept working"},
 	{FamilyDeno, Unknown, "not measured yet (deno was not installed on the measuring Mac)"},
 	{FamilyOther, Unknown, "native or unrecognised runtime: on macOS 14.6 FSEvents streams on a dispatch queue or the main run loop survived and one on a secondary-thread run loop went deaf, and which one an app uses is not visible from outside"},
 }
@@ -91,6 +100,9 @@ type Binary struct {
 	Bun      bool   // has a __BUN segment (Bun single-file executable)
 	NodeSEA  bool   // has a __NODE_SEA segment (Node single-executable application)
 	Go       bool   // carries Go build info
+	// GoFSEvents says why a Go binary looks like it uses FSEvents ("" when there
+	// is no sign); only set when Go is true. See goFSEventsSign.
+	GoFSEvents string
 }
 
 // Verdict is the classification of one process.
@@ -173,11 +185,55 @@ func Inspect(path string) Binary {
 		}
 	}
 	if !b.Bun && !b.NodeSEA {
-		if _, err := buildinfo.ReadFile(b.Path); err == nil {
+		if info, err := buildinfo.ReadFile(b.Path); err == nil {
 			b.Go = true
+			b.GoFSEvents = goFSEventsSign(f, info)
 		}
 	}
 	return b
+}
+
+// fseventsModules are Go modules that wrap FSEvents through cgo. fsnotify itself
+// is not one: on macOS it uses kqueue.
+var fseventsModules = []string{
+	"github.com/fsnotify/fsevents",
+	"github.com/rjeczalik/notify",
+	"github.com/syncthing/notify",
+}
+
+// goFSEventsSign looks for signs that a Go binary uses FSEvents, without running
+// it, and returns a description of the first one found ("" for none):
+//
+//   - it imports an FSEventStream* symbol (cgo calls into CoreServices). This is
+//     the precise signal: every Go binary on macOS links CoreFoundation, and
+//     CoreServices alone can be linked for other APIs, but FSEventStreamCreate is
+//     only imported by code that opens streams. Stripping (-s -w) keeps imports.
+//   - its symbol table cannot be read and it links the CoreServices framework
+//     (the weaker signal, used only when the precise one is unavailable).
+//   - its build info lists a module known to wrap FSEvents (fseventsModules).
+func goFSEventsSign(f *macho.File, info *buildinfo.BuildInfo) string {
+	syms, symErr := f.ImportedSymbols()
+	for _, s := range syms {
+		if strings.HasPrefix(s, "_FSEventStream") {
+			return fmt.Sprintf("imports %s", strings.TrimPrefix(s, "_"))
+		}
+	}
+	if symErr != nil {
+		libs, _ := f.ImportedLibraries()
+		for _, l := range libs {
+			if strings.Contains(l, "/CoreServices.framework/") {
+				return "links the CoreServices framework"
+			}
+		}
+	}
+	for _, dep := range info.Deps {
+		for _, m := range fseventsModules {
+			if dep.Path == m {
+				return fmt.Sprintf("build info lists %s", m)
+			}
+		}
+	}
+	return ""
 }
 
 // openMachO opens a thin Mach-O file, or the slice for this machine's CPU of a
@@ -221,10 +277,24 @@ func familyFromBase(base string) Family {
 
 // FromBinary is the pure classification step: family from the signals, then the
 // Rules row. Tests call it directly.
+//
+// A Go binary with a sign of FSEvents use is the one exception to the Rules
+// table: it is Unknown, because the Go row's `survives` rests on kqueue.
 func FromBinary(name string, b Binary) Verdict {
 	family, signal := detectFamily(name, b)
+	if family == FamilyGo && b.GoFSEvents != "" {
+		return Verdict{
+			Family:      FamilyGo,
+			Expectation: Unknown,
+			Signal:      fmt.Sprintf("%s that uses FSEvents (%s)", signal, b.GoFSEvents),
+			Evidence:    goFSEventsEvidence,
+		}
+	}
 	return lookup(family, signal)
 }
+
+// goFSEventsEvidence is the Evidence for a Go binary that uses FSEvents.
+const goFSEventsEvidence = "Go program using FSEvents through cgo: not measured yet; on macOS 14.6 FSEvents streams on a dispatch queue or the main run loop survived and one on a secondary-thread run loop went deaf, and which one a program uses is not visible from outside"
 
 // detectFamily applies the signals in order of reliability.
 func detectFamily(name string, b Binary) (Family, string) {

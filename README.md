@@ -29,7 +29,8 @@ harness in `compat/` (full table: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 The difference is where the FSEvents stream is scheduled, not FSEvents itself:
 with identical stream flags, a stream on a secondary thread's run loop (the
 shape libuv uses) goes deaf, while streams on a dispatch queue or the main run
-loop survive. Deno, fswatch and watchman were not measured. One to three runs
+loop survive. Deno, fswatch, watchman and Go programs that use FSEvents through
+cgo were not measured. One to three runs
 per watcher on one Mac; other macOS versions are untested.
 
 ## What stalewatch does
@@ -329,11 +330,16 @@ application a `__NODE_SEA` segment, a Go binary Go build info) and looks it up
 in one table (`internal/classify`) built from the harness results:
 
 - `deaf`: node, bun, Python (watchdog); their watchers went deaf in the harness.
-- `survives`: Go (fsnotify uses kqueue, not `fseventsd`). A Go program that
-  uses FSEvents through cgo is misjudged by this rule; when such a process
-  appears in `stalewatch clients`, treat its verdict with suspicion.
+- `survives`: Go binaries with no sign of FSEvents use (fsnotify uses kqueue,
+  not `fseventsd`).
 - `unknown`: anything not measured or not recognised (for example deno, or a
-  system process named in `fseventsd`'s client list).
+  system process named in `fseventsd`'s client list), and Go binaries that show
+  a sign of using FSEvents through cgo: they import `FSEventStream*` symbols, or
+  their Go build info lists a module known to wrap FSEvents (such as
+  `github.com/fsnotify/fsevents` or `github.com/rjeczalik/notify`). Such
+  programs are not measured yet; whether their streams survive depends on where
+  they are scheduled (stalewatch itself is one, and its dispatch-queue streams
+  survive), so they are `unknown`, not `deaf`.
 
 `status`, `stale`, the hook and the status line all use it. It is computed when
 you ask, from the live process, so new results apply at once.
