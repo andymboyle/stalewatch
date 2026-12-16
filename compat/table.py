@@ -80,8 +80,13 @@ never re-registers.
 Watchers that do not use FSEvents at all are unaffected: Go fsnotify (kqueue),
 `fs.watchFile` (stat polling) and TypeScript 7's `tsc --watch`.
 
-stalewatch's own probe uses a dispatch queue (`internal/probe`), which is why it
-keeps working across restarts while the node and bun watchers next to it do not.
+stalewatch's own long-lived streams, the canary probe stream (`internal/probe`) and
+the churn stream (`internal/churn`), are delivered on private dispatch queues, the
+shape that survived here, and the daemon still re-opens both after every restart it
+detects rather than relying on that.
+
+To reproduce the scheduling difference without any runtime or library, run
+`sh compat/native_repro.sh` (C compiler only; asks before restarting fseventsd).
 """
 
 CAVEATS = """## Caveats
