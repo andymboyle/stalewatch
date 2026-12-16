@@ -6,7 +6,12 @@
 //  2. memory    - `top` footprint sample (on its own slower interval).
 //  3. state log - `log show` for state records and "event table has grown too
 //     large" warnings (slower interval; 7-day backfill on the first ever run;
-//     overlapping windows deduplicated by record timestamp).
+//     overlapping windows deduplicated by record timestamp). The query runs on
+//     its own goroutine because one has taken 324 s on a busy machine; polls
+//     (and so the instance check in step 1) keep running on their own cadence
+//     while it is in flight. The finished query comes back to the poll loop
+//     over a channel and is stored there (storeLogResult), so the poll loop
+//     stays the only goroutine that writes the database.
 //  4. processes - one ps call; new matching processes get command line + cwd +
 //     git worktree.
 //  5. markers   - restart requests written by `stalewatch restart` label instances.
@@ -30,6 +35,10 @@
 // notified once per distinct error, so status, doctor, the hook and the status
 // line can say "config invalid: <reason>". A fixed file takes effect when the
 // daemon next starts.
+//
+// Concurrency: one goroutine (the poll loop) does every database write. The
+// only other goroutine is the in-flight log query, which runs `log show` and
+// hands its raw output back without touching the store.
 //
 // Timing state that must survive a daemon restart (last log query, last
 // auto-restart attempt) lives in the meta table; everything else, including the
@@ -106,6 +115,47 @@ type pollState struct {
 	// churnReopen forces a churn stream re-open on the next poll (set after an
 	// auto-restart, which the next poll does not see as a new instance).
 	churnReopen bool
+	// currentInstance finds the live fseventsd; fseventsd.CurrentInstance in
+	// real runs, a fake in tests.
+	currentInstance func() (fseventsd.Instance, error)
+	// queryLog runs the unified-log query; fseventsd.QueryStateLog in real
+	// runs. startLogQuery calls it on its own goroutine.
+	queryLog func(start time.Time) (string, time.Duration, error)
+	// logResults carries a finished query back to the poll loop (buffer 1, and
+	// at most one query is in flight, so the query goroutine never blocks).
+	logResults chan logResult
+	// logInFlight is true from startLogQuery until storeLogResult.
+	logInFlight bool
+	// inst is the fseventsd instance the latest poll recorded; storeLogResult
+	// uses it to pick the current instance's string_table_count.
+	inst store.Instance
+	// maxStringTable is the largest string_table_count of the current instance
+	// stored since the last alert step (-1 when none). storeLogResult raises it,
+	// the alert step of the next poll reads and resets it.
+	maxStringTable int64
+}
+
+// logResult is one finished `log show` query, handed from the query goroutine
+// to the poll loop.
+type logResult struct {
+	start       time.Time     // --start of the query window
+	requestedAt time.Time     // the poll stamp that launched it; becomes meta last_log_query_at
+	out         string        // raw compact-style output
+	cpu         time.Duration // CPU used by the log process
+	elapsed     time.Duration // wall time of the query
+	err         error
+}
+
+// newPollState returns the state for a real daemon run.
+func newPollState() *pollState {
+	return &pollState{
+		openStream:      probe.OpenStream,
+		lastFootprint:   -1,
+		currentInstance: fseventsd.CurrentInstance,
+		queryLog:        fseventsd.QueryStateLog,
+		logResults:      make(chan logResult, 1),
+		maxStringTable:  -1,
+	}
 }
 
 // Run acquires the single-writer lock, resolves the config and polls until
@@ -159,32 +209,39 @@ func Run(paths config.Paths, logger *slog.Logger) error {
 	ticker := time.NewTicker(time.Duration(cfg.PollIntervalSeconds) * time.Second)
 	defer ticker.Stop()
 
-	state := &pollState{openStream: probe.OpenStream, lastFootprint: -1}
+	state := newPollState()
 	state.churn = startChurn(cfg, logger, time.Now(), openRealChurnStream)
 	defer stopChurn(st, logger, state.churn)
 	defer closeCanary(st, logger, state, "daemon stopping")
 	pollOnce(st, cfg, paths, logger, notify, state, time.Now())
-	sig := pollLoop(ticker.C, stop, time.Now, func(now time.Time) {
+	sig := pollLoop(ticker.C, stop, state.logResults, time.Now, func(now time.Time) {
 		pollOnce(st, cfg, paths, logger, notify, state, now)
+	}, func(r logResult) {
+		storeLogResult(st, logger, state, r)
 	})
 	logger.Info("daemon stopping", "signal", sig.String())
 	return nil
 }
 
-// pollLoop calls poll once per tick until a signal arrives, and returns it.
+// pollLoop calls poll once per tick and storeLog once per finished log query,
+// until a signal arrives, and returns it. Both run on this goroutine, which is
+// what keeps database writes serialised.
 //
 // Each poll is stamped with clock() when it starts, never with the tick's own
 // time: a time.Ticker keeps one tick buffered while a poll runs, so after a slow
 // poll (a `log show` query can take minutes on a busy machine) the next tick
 // carries a time from minutes earlier. Stamping with it once recorded a new
 // fseventsd instance as first seen before it had started.
-func pollLoop(ticks <-chan time.Time, stop <-chan os.Signal, clock func() time.Time, poll func(now time.Time)) os.Signal {
+func pollLoop(ticks <-chan time.Time, stop <-chan os.Signal, logResults <-chan logResult, clock func() time.Time,
+	poll func(now time.Time), storeLog func(r logResult)) os.Signal {
 	for {
 		select {
 		case sig := <-stop:
 			return sig
 		case <-ticks:
 			poll(clock())
+		case r := <-logResults:
+			storeLog(r)
 		}
 	}
 }
@@ -197,19 +254,9 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 	checkConfig(st, paths, logger, notify, now)
 
 	// 1. fseventsd instance.
-	live, err := fseventsd.CurrentInstance()
-	if err != nil {
-		logger.Error("instance check failed", "err", err.Error())
+	inst, live, isRestart, ok := checkInstance(st, logger, state, now)
+	if !ok {
 		return
-	}
-	inst, isRestart, err := st.RecordInstance(live.PID, live.StartedAt.Unix(), now.Unix())
-	if err != nil {
-		logger.Error("record instance failed", "err", err.Error())
-		return
-	}
-	if isRestart {
-		logger.Warn("fseventsd restart detected", "new_pid", inst.PID, "started_at", live.StartedAt.Format(time.RFC3339))
-		state.lastFootprint = -1
 	}
 
 	// 2. memory.
@@ -222,8 +269,9 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 		}
 	}
 
-	// 3. state log.
-	maxStringTable := queryStateLog(st, cfg, logger, inst, now)
+	// 3. state log: start a query when due; its records are stored when it
+	// finishes (storeLogResult), usually after this poll has returned.
+	startLogQuery(st, cfg, logger, state, now)
 	tooLarge, err := st.CountTableTooLarge(inst.PID, inst.StartedAt*1000)
 	if err != nil {
 		logger.Error("count table_too_large failed", "err", err.Error())
@@ -268,6 +316,8 @@ func pollOnce(st *store.Store, cfg config.Config, paths config.Paths, logger *sl
 			"fseventsd memory high",
 			fmt.Sprintf("Footprint %s (threshold %s). Consider: stalewatch restart", format.HumanBytes(footprint), format.HumanBytes(cfg.MemoryAlertBytes)))
 	}
+	maxStringTable := state.maxStringTable
+	state.maxStringTable = -1
 	if maxStringTable > cfg.StringTableAlertCount {
 		raiseAlert(st, logger, notify, inst.ID, AlertStringTable, now,
 			"fseventsd string table growing",
@@ -373,15 +423,41 @@ func sampleMemory(st *store.Store, logger *slog.Logger, inst store.Instance, now
 	return m.FootprintBytes
 }
 
-// queryStateLog runs `log show` when due and stores new records (state records
-// and "event table has grown too large" warnings). It returns the largest
-// string_table_count among newly stored records from the current instance, or -1
-// when there is none.
-func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst store.Instance, now time.Time) int64 {
+// checkInstance looks up the live fseventsd and records it, stamped with now.
+// A new (pid, start time) is a restart. ok is false when the lookup or the
+// write failed (logged); the poll then stops early.
+func checkInstance(st *store.Store, logger *slog.Logger, state *pollState, now time.Time) (inst store.Instance, live fseventsd.Instance, isRestart bool, ok bool) {
+	live, err := state.currentInstance()
+	if err != nil {
+		logger.Error("instance check failed", "err", err.Error())
+		return inst, live, false, false
+	}
+	inst, isRestart, err = st.RecordInstance(live.PID, live.StartedAt.Unix(), now.Unix())
+	if err != nil {
+		logger.Error("record instance failed", "err", err.Error())
+		return inst, live, false, false
+	}
+	state.inst = inst
+	if isRestart {
+		logger.Warn("fseventsd restart detected", "new_pid", inst.PID, "started_at", live.StartedAt.Format(time.RFC3339))
+		state.lastFootprint = -1
+	}
+	return inst, live, isRestart, true
+}
+
+// startLogQuery launches a `log show` query on its own goroutine when one is
+// due and none is in flight, and returns at once. The window starts at the
+// previous query's poll stamp minus the overlap (or the backfill on the first
+// ever run). The goroutine only runs the query and sends a logResult on
+// state.logResults; the poll loop stores it with storeLogResult.
+func startLogQuery(st *store.Store, cfg config.Config, logger *slog.Logger, state *pollState, now time.Time) {
+	if state.logInFlight {
+		return
+	}
 	lastStr, err := st.GetMeta(store.MetaLastLogQueryAt)
 	if err != nil {
 		logger.Error("read last log query time failed", "err", err.Error())
-		return -1
+		return
 	}
 	var start time.Time
 	if lastStr == "" {
@@ -390,7 +466,7 @@ func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst
 		lastUnix, _ := strconv.ParseInt(lastStr, 10, 64)
 		last := time.Unix(lastUnix, 0)
 		if now.Sub(last) < time.Duration(cfg.LogQueryIntervalSeconds)*time.Second {
-			return -1
+			return
 		}
 		start = last.Add(-time.Duration(cfg.LogQueryOverlapSeconds) * time.Second)
 		if oldest := now.AddDate(0, 0, -cfg.BackfillDays); start.Before(oldest) {
@@ -398,19 +474,32 @@ func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst
 		}
 	}
 
-	begin := time.Now()
-	out, cpu, err := fseventsd.QueryStateLog(start)
-	elapsed := time.Since(begin)
-	if err != nil {
-		logger.Error("log query failed", "err", err.Error(), "duration_ms", elapsed.Milliseconds())
-		return -1
+	state.logInFlight = true
+	query, results := state.queryLog, state.logResults
+	logger.Debug("log query started", "start", start.Format(time.RFC3339))
+	go func() {
+		begin := time.Now()
+		out, cpu, err := query(start)
+		results <- logResult{start: start, requestedAt: now, out: out, cpu: cpu, elapsed: time.Since(begin), err: err}
+	}()
+}
+
+// storeLogResult stores the new records of a finished query (state records,
+// client dumps and "event table has grown too large" warnings) and raises
+// state.maxStringTable to the largest newly stored string_table_count of the
+// current instance. It runs on the poll loop goroutine. A failed query leaves
+// meta last_log_query_at alone, so the next poll retries the same window.
+func storeLogResult(st *store.Store, logger *slog.Logger, state *pollState, r logResult) {
+	state.logInFlight = false
+	if r.err != nil {
+		logger.Error("log query failed", "err", r.err.Error(), "duration_ms", r.elapsed.Milliseconds())
+		return
 	}
-	parsed := fseventsd.ParseStateLog(out)
+	parsed := fseventsd.ParseStateLog(r.out)
 	for _, p := range parsed.Problems {
 		logger.Warn("unparsable state record", "problem", p)
 	}
 
-	var maxStringTable int64 = -1
 	newGlobals, newDumps := 0, 0
 	for _, g := range parsed.Globals {
 		inserted, err := st.InsertGlobalState(store.GlobalState{LoggedAtMs: g.LoggedAt.UnixMilli(), DaemonPID: g.DaemonPID, NumClients: g.NumClients, StringTableCount: g.StringTableCount, CurrEventID: g.CurrEventID})
@@ -420,8 +509,8 @@ func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst
 		}
 		if inserted {
 			newGlobals++
-			if g.DaemonPID == inst.PID && g.StringTableCount > maxStringTable {
-				maxStringTable = g.StringTableCount
+			if g.DaemonPID == state.inst.PID && g.StringTableCount > state.maxStringTable {
+				state.maxStringTable = g.StringTableCount
 			}
 		}
 	}
@@ -451,12 +540,11 @@ func queryStateLog(st *store.Store, cfg config.Config, logger *slog.Logger, inst
 			logger.Warn("fseventsd event table too large", "daemon_pid", w.DaemonPID, "logged_at", w.LoggedAt.Format(time.RFC3339), "message", w.Message)
 		}
 	}
-	_ = st.SetMeta(store.MetaLastLogQueryAt, strconv.FormatInt(now.Unix(), 10))
-	_ = st.SetMeta(store.MetaLastLogQueryMs, strconv.FormatInt(elapsed.Milliseconds(), 10))
-	logger.Info("log query done", "start", start.Format(time.RFC3339), "duration_ms", elapsed.Milliseconds(), "cpu_ms", cpu.Milliseconds(),
+	_ = st.SetMeta(store.MetaLastLogQueryAt, strconv.FormatInt(r.requestedAt.Unix(), 10))
+	_ = st.SetMeta(store.MetaLastLogQueryMs, strconv.FormatInt(r.elapsed.Milliseconds(), 10))
+	logger.Info("log query done", "start", r.start.Format(time.RFC3339), "duration_ms", r.elapsed.Milliseconds(), "cpu_ms", r.cpu.Milliseconds(),
 		"globals_seen", len(parsed.Globals), "dumps_seen", len(parsed.Dumps), "globals_new", newGlobals, "dumps_new", newDumps,
 		"too_large_seen", len(parsed.TooLarge), "too_large_new", newTooLarge)
-	return maxStringTable
 }
 
 // scanProcesses lists the user's processes, keeps the ones worth tracking, fetches

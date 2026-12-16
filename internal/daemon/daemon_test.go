@@ -5,10 +5,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/fseventsd"
 	"github.com/andymboyle/stalewatch/internal/probe"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
@@ -224,14 +226,14 @@ func TestPollLoopStampsPollsWithClockNotTickTime(t *testing.T) {
 	defer st.Close()
 
 	var stamped []time.Time
-	sig := pollLoop(ticks, stop, func() time.Time { return pollStart }, func(now time.Time) {
+	sig := pollLoop(ticks, stop, nil, func() time.Time { return pollStart }, func(now time.Time) {
 		stamped = append(stamped, now)
 		// What pollOnce does with its stamp: record the live instance.
 		if _, _, err := st.RecordInstance(65672, fseventsdStarted.Unix(), now.Unix()); err != nil {
 			t.Fatal(err)
 		}
 		stop <- os.Interrupt
-	})
+	}, func(logResult) {})
 	if sig != os.Interrupt {
 		t.Fatalf("returned %v", sig)
 	}
@@ -244,5 +246,141 @@ func TestPollLoopStampsPollsWithClockNotTickTime(t *testing.T) {
 	}
 	if inst.FirstSeen < inst.StartedAt {
 		t.Fatalf("first_seen %d is before started_at %d", inst.FirstSeen, inst.StartedAt)
+	}
+}
+
+// TestRestartDuringSlowLogQueryIsRecorded reproduces the missed 17:47 restart:
+// a `log show` query took 324 s and an fseventsd instance started and died
+// while it ran. With the query on its own goroutine, polls keep running, so
+// that instance (and the one after it) is recorded at the poll that saw it,
+// and the query's records are stored by the poll loop once it finishes.
+func TestRestartDuringSlowLogQueryIsRecorded(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.OpenWriter(filepath.Join(dir, "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	cfg := config.Default()
+	at := func(h, m, s int) time.Time { return time.Date(2026, 12, 15, h, m, s, 0, time.Local) }
+
+	// The live fseventsd the fake lookup returns; the test changes it between ticks.
+	instA := fseventsd.Instance{PID: 100, StartedAt: at(9, 0, 0)}
+	instB := fseventsd.Instance{PID: 200, StartedAt: at(17, 47, 10)}
+	instC := fseventsd.Instance{PID: 312, StartedAt: at(17, 48, 0)} // pid of the fixture's state records
+	live := instA
+
+	queryStarted := make(chan struct{})
+	release := make(chan struct{})
+	queries := 0
+	fixture, err := os.ReadFile("../fseventsd/testdata/state_log.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := fseventsd.ParseStateLog(string(fixture))
+	var wantMax int64 = -1
+	for _, g := range parsed.Globals {
+		if g.DaemonPID == instC.PID && g.StringTableCount > wantMax {
+			wantMax = g.StringTableCount
+		}
+	}
+	if len(parsed.Globals) == 0 || wantMax < 0 {
+		t.Fatalf("fixture has no state records for pid %d", instC.PID)
+	}
+	state := &pollState{
+		lastFootprint:   -1,
+		maxStringTable:  -1,
+		logResults:      make(chan logResult, 1),
+		currentInstance: func() (fseventsd.Instance, error) { return live, nil },
+		queryLog: func(start time.Time) (string, time.Duration, error) {
+			queries++
+			close(queryStarted)
+			<-release // the slow query: blocks until the test lets it finish
+			return string(fixture), time.Second, nil
+		},
+	}
+
+	ticks := make(chan time.Time)
+	pollDone := make(chan struct{}) // each poll reports here, so tick returns only after its poll finished
+	stop := make(chan os.Signal, 1)
+	stored := make(chan struct{})
+	var clockNow time.Time
+	polls := 0
+	done := make(chan os.Signal, 1)
+	go func() {
+		done <- pollLoop(ticks, stop, state.logResults, func() time.Time { return clockNow }, func(now time.Time) {
+			// The two steps of pollOnce this test is about, called the same way.
+			polls++
+			if _, _, _, ok := checkInstance(st, logger, state, now); !ok {
+				t.Error("checkInstance failed")
+			}
+			startLogQuery(st, cfg, logger, state, now)
+			pollDone <- struct{}{}
+		}, func(r logResult) {
+			storeLogResult(st, logger, state, r)
+			close(stored)
+		})
+	}()
+
+	tick := func(now time.Time) {
+		clockNow = now
+		ticks <- now
+		<-pollDone
+	}
+	tick(at(17, 40, 0)) // records A and launches the (first-ever, backfill) query
+	<-queryStarted
+	tick(at(17, 45, 0)) // query in flight: the poll still runs, A is seen again
+	live = instB
+	tick(at(17, 47, 30)) // B started at 17:47:10 and is seen while the query runs
+	live = instC
+	tick(at(17, 48, 30)) // B is already gone; C replaces it
+	tick(at(17, 49, 0))  // C seen again
+	close(release)
+	<-stored
+	stop <- os.Interrupt
+	if sig := <-done; sig != os.Interrupt {
+		t.Fatalf("pollLoop returned %v", sig)
+	}
+
+	if polls != 5 || queries != 1 {
+		t.Fatalf("polls=%d queries=%d, want 5 polls and 1 query", polls, queries)
+	}
+	got, err := st.Instances()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct{ pid, started, first, last int64 }
+	want := []row{
+		{100, instA.StartedAt.Unix(), at(17, 40, 0).Unix(), at(17, 45, 0).Unix()},
+		{200, instB.StartedAt.Unix(), at(17, 47, 30).Unix(), at(17, 47, 30).Unix()},
+		{312, instC.StartedAt.Unix(), at(17, 48, 30).Unix(), at(17, 49, 0).Unix()},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("instances = %+v", got)
+	}
+	for i, w := range want {
+		g := row{int64(got[i].PID), got[i].StartedAt, got[i].FirstSeen, got[i].LastSeen}
+		if g != w {
+			t.Errorf("instance %d = %+v, want %+v", i, g, w)
+		}
+		if got[i].FirstSeen < got[i].StartedAt {
+			t.Errorf("instance %d first seen before it started", i)
+		}
+	}
+	// The query is stamped with the poll that launched it, not when it finished.
+	if v, _ := st.GetMeta(store.MetaLastLogQueryAt); v != strconv.FormatInt(at(17, 40, 0).Unix(), 10) {
+		t.Errorf("last_log_query_at = %s", v)
+	}
+	if state.logInFlight {
+		t.Error("query still marked in flight after its result was stored")
+	}
+	// The records were stored by the poll loop, and the current instance's
+	// string_table_count is waiting for the next poll's alert step.
+	if rows, _ := st.GlobalStatesSince(0); len(rows) != len(parsed.Globals) {
+		t.Errorf("stored %d global states, want %d", len(rows), len(parsed.Globals))
+	}
+	if state.maxStringTable != wantMax {
+		t.Errorf("maxStringTable = %d, want %d", state.maxStringTable, wantMax)
 	}
 }
