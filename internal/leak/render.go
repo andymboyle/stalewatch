@@ -5,6 +5,7 @@ package leak
 import (
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,8 +21,10 @@ Method: within each fseventsd instance (never across a restart), hourly interval
 memory samples (footprint) and intervals between consecutive state records (string table).
 Per interval: new paths counted by churn, growth, client count where a state record exists.
 Least-squares fits of growth against new paths, and against client-hours as the competing
-explanation. Intervals touching a restart, daemon downtime, a churn gap, an overflowed churn
-interval or under 90% churn coverage are dropped and counted.
+explanation. Intervals touching a restart, daemon downtime, a churn gap or under 90% churn
+coverage are dropped and counted. Intervals whose new-path count is a lower bound (FSEvents
+coalesced or dropped events) stay out of the fit and are listed with their growth against
+the fit's prediction at their minimum count.
 
 Verdicts (each measure, then combined):
   not enough data yet  footprint: fewer than 24 kept intervals, new paths per interval with a
@@ -42,6 +45,11 @@ func Render(w io.Writer, r Report) {
 	start, _ := time.Parse(time.RFC3339, r.WindowStart)
 	fmt.Fprintf(w, "window      since %s (%s); %d fseventsd instances with memory samples\n",
 		format.LocalTime(start.Unix()), format.HumanDuration(time.Duration(r.WindowSecs)*time.Second), r.Instances)
+	if c := r.Current; c != nil {
+		fmt.Fprintf(w, "instance    fseventsd pid %d up %s; footprint %s -> %s since its first sample (%s, %s per day)\n",
+			c.PID, format.HumanDuration(time.Duration(c.UptimeSeconds)*time.Second), format.HumanBytes(c.FirstFootprint),
+			format.HumanBytes(c.LastFootprint), signed(format.HumanBytes(c.GrowthBytes)), signed(humanBytesF(c.GrowthPerDayBytes)))
+	}
 	renderLine(w, "footprint", "memory footprint from top", r.Footprint)
 	renderLine(w, "string table", "string_table_count from fseventsd's state records", r.StringTable)
 	if r.UnattributedStates > 0 {
@@ -71,19 +79,20 @@ func renderLine(w io.Writer, title, source string, l Line) {
 		renderMissing(w, l)
 		return
 	}
-	fmt.Fprintf(w, "  intervals   %d kept covering %s; %d dropped%s", l.Kept,
-		format.HumanDuration(time.Duration(l.KeptSeconds)*time.Second), l.DroppedTotal, dropText(l.Dropped))
+	fmt.Fprintf(w, "  intervals   %d exact covering %s; %d lower bound; %d dropped%s", l.Kept,
+		format.HumanDuration(time.Duration(l.KeptSeconds)*time.Second), l.LowerBoundIntervals, l.DroppedTotal, dropText(l.Dropped))
 	if l.InProgress > 0 {
 		fmt.Fprintf(w, "; %d in progress", l.InProgress)
 	}
 	fmt.Fprintln(w)
 	if l.Kept == 0 {
+		renderLowerBound(w, l)
 		fmt.Fprintf(w, "  result      %s\n", verdictLabel(l.Verdict))
 		renderMissing(w, l)
 		return
 	}
-	fmt.Fprintf(w, "  new paths   %.0f in kept intervals (standard deviation %.0f per interval)\n", l.TotalNewPaths, l.NewPathsSD)
-	fmt.Fprintf(w, "  growth      %s in kept intervals\n", signed(formatGrowth(l.Unit, l.TotalGrowth)))
+	fmt.Fprintf(w, "  new paths   %.0f in exact intervals (standard deviation %.0f per interval)\n", l.TotalNewPaths, l.NewPathsSD)
+	fmt.Fprintf(w, "  growth      %s in exact intervals\n", signed(formatGrowth(l.Unit, l.TotalGrowth)))
 	if l.Churn.OK {
 		fmt.Fprintf(w, "  vs paths    %s per new path, intercept %s per interval, R² %.2f (n %d)\n",
 			signed(formatSlope(l.Unit, l.Churn.Slope)), signed(formatGrowth(l.Unit, l.Churn.Intercept)), l.Churn.R2, l.Churn.N)
@@ -97,11 +106,53 @@ func renderLine(w io.Writer, title, source string, l Line) {
 		fmt.Fprintf(w, "  vs clients  not compared: %d kept intervals with a known client count (need %d)\n",
 			l.ClientIntervals, DefaultThresholds().MinClientIntervals)
 	}
+	renderLowerBound(w, l)
 	fmt.Fprintf(w, "  result      %s\n", verdictLabel(l.Verdict))
 	for _, reason := range l.Reasons {
 		fmt.Fprintf(w, "              %s\n", reason)
 	}
 	renderMissing(w, l)
+}
+
+// maxLowerBoundRows is how many lower-bound intervals the human report lists
+// (largest minimum counts first); --json has all of them.
+const maxLowerBoundRows = 8
+
+// renderLowerBound prints the lower-bound intervals: totals, how many grew
+// above or below the fit's prediction at their minimum count, which side is
+// conclusive, and the largest ones individually.
+func renderLowerBound(w io.Writer, l Line) {
+	if l.LowerBoundIntervals == 0 {
+		return
+	}
+	fmt.Fprintf(w, "  lower bnd   %d intervals (%s) not in the fit: >= %.0f new paths, growth %s",
+		l.LowerBoundIntervals, format.HumanDuration(time.Duration(l.LowerBoundSeconds)*time.Second), l.LowerBoundNewPaths,
+		signed(formatGrowth(l.Unit, l.LowerBoundGrowth)))
+	if l.Churn.OK {
+		fmt.Fprintf(w, ", fit predicts %s at those minimums; %d grew more, %d grew less", signed(formatGrowth(l.Unit, l.LowerBoundPredicted)),
+			l.LowerBoundAboveFit, l.LowerBoundBelowFit)
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "              %s\n", l.LowerBoundNote)
+	var rows []Interval
+	for _, iv := range l.Intervals {
+		if iv.Dropped == "" && iv.NewPathsLowerBound {
+			rows = append(rows, iv)
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].NewPaths > rows[j].NewPaths })
+	for i, iv := range rows {
+		if i == maxLowerBoundRows {
+			fmt.Fprintf(w, "              ... and %d more (--json)\n", len(rows)-maxLowerBoundRows)
+			break
+		}
+		pred := ""
+		if iv.PredictedGrowth != nil {
+			pred = ", fit " + signed(formatGrowth(l.Unit, *iv.PredictedGrowth))
+		}
+		fmt.Fprintf(w, "              %s  >= %8.0f new paths  growth %s%s\n", format.LocalTime(iv.Start), iv.NewPaths,
+			signed(formatGrowth(l.Unit, iv.Growth)), pred)
+	}
 }
 
 func renderMissing(w io.Writer, l Line) {

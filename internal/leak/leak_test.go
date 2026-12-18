@@ -161,7 +161,8 @@ func TestDroppedIntervalRules(t *testing.T) {
 
 	// Hour 1: a recorded churn gap of 20 s.
 	in.Gaps = append(in.Gaps, store.ChurnGap{StartedAt: hs(1) + 600, EndedAt: hs(1) + 620, Reason: "fseventsd restarted; churn stream re-opened"})
-	// Hour 2: one overflowed churn interval.
+	// Hour 2: one lower-bound churn interval (events lost): not dropped, but
+	// kept out of the fit.
 	for i := range in.Churn {
 		if in.Churn[i].StartedAt == hs(2)+900 {
 			in.Churn[i].Overflowed = true
@@ -190,16 +191,16 @@ func TestDroppedIntervalRules(t *testing.T) {
 
 	r := Analyze(in, DefaultThresholds())
 	f := r.Footprint
-	want := map[string]int{DropChurnGap: 1, DropChurnOverflow: 1, DropChurnMissing: 1, DropDaemonDown: 1}
+	want := map[string]int{DropChurnGap: 1, DropChurnMissing: 1, DropDaemonDown: 1}
 	for reason, n := range want {
 		if f.Dropped[reason] != n {
 			t.Fatalf("dropped %v, want %v", f.Dropped, want)
 		}
 	}
 	// Kept: hour 0, hour 4, then 5h32..6h32, 6h32..7h32, 7h32..8h32, 8h32..9h32;
-	// 9h32..10h is in progress (no restart followed).
-	if f.Kept != 6 || f.DroppedTotal != 4 || f.InProgress != 1 {
-		t.Fatalf("kept %d dropped %d in progress %d", f.Kept, f.DroppedTotal, f.InProgress)
+	// hour 2 is lower bound; 9h32..10h is in progress (no restart followed).
+	if f.Kept != 6 || f.ExactIntervals != 6 || f.LowerBoundIntervals != 1 || f.DroppedTotal != 3 || f.InProgress != 1 {
+		t.Fatalf("kept %d lower bound %d dropped %d in progress %d", f.Kept, f.LowerBoundIntervals, f.DroppedTotal, f.InProgress)
 	}
 	// 5h32..6h32 cuts the churn intervals 5h30..5h35 and 6h30..6h35, which
 	// count in proportion: hour 5 (600 per 5 min) gives 180/300*600 + 5*600 =
@@ -345,6 +346,12 @@ func TestBuildFromStore(t *testing.T) {
 	if f.Kept != 1 || !near(f.TotalNewPaths, 1440) || !near(f.TotalGrowth, 30000) || r.Instances != 1 {
 		t.Fatalf("kept %d paths %v growth %v instances %d", f.Kept, f.TotalNewPaths, f.TotalGrowth, r.Instances)
 	}
+	// The current instance's numbers come from its first sample ever, not the
+	// window: 31 samples, 1000 bytes apart, over one hour.
+	c := r.Current
+	if c == nil || c.PID != 100 || c.GrowthBytes != 30000 || !near(c.GrowthPerDayBytes, 30000*24) || c.UptimeSeconds != 3630 {
+		t.Fatalf("current instance %+v", c)
+	}
 }
 
 // TestDaemonDownWalk covers the check string-table intervals rely on: the walk
@@ -365,5 +372,75 @@ func TestDaemonDownWalk(t *testing.T) {
 		if got := daemonDown(samples, c.start, c.end, 900); got != c.down {
 			t.Fatalf("daemonDown(%d, %d) = %v, want %v", c.start, c.end, got, c.down)
 		}
+	}
+}
+
+// TestLowerBoundIntervalsStayOutOfTheFit marks four hours of a clean linear
+// dataset as lower bound and gives them growth below or above the fit: the fit
+// is unchanged, and each is compared with the prediction at its minimum count.
+func TestLowerBoundIntervalsStayOutOfTheFit(t *testing.T) {
+	in := Input{}
+	hours := varied(30, func(p int64) int64 { return 1000 * p })
+	// Hours 30..33 are heavy and lower bound: two grew far less than the fit
+	// predicts at their minimum counts, two far more.
+	hours = append(hours, hourSpec{500000, 1 << 20}, hourSpec{400000, 2 << 20}, hourSpec{20000, 400 << 20}, hourSpec{30000, 500 << 20})
+	addInstance(&in, 1, 100, t0, hours, 5<<20, 0)
+	for i := range in.Churn {
+		if in.Churn[i].StartedAt >= t0+30*3600 && (in.Churn[i].StartedAt-t0)%3600 == 0 {
+			in.Churn[i].Overflowed = true
+		}
+	}
+	window(&in, 34)
+	r := Analyze(in, DefaultThresholds())
+	f := r.Footprint
+	if f.Kept != 30 || f.ExactIntervals != 30 || f.LowerBoundIntervals != 4 || f.DroppedTotal != 0 {
+		t.Fatalf("kept %d lower bound %d dropped %v", f.Kept, f.LowerBoundIntervals, f.Dropped)
+	}
+	if !near(f.Churn.Slope, 1000) || !near(f.Churn.R2, 1) || f.Verdict != VerdictSupports {
+		t.Fatalf("fit %+v verdict %s: lower-bound intervals must not enter the fit", f.Churn, f.Verdict)
+	}
+	if f.LowerBoundBelowFit != 2 || f.LowerBoundAboveFit != 2 || !near(f.LowerBoundNewPaths, 950000) || f.LowerBoundSeconds != 4*3600 {
+		t.Fatalf("below %d above %d paths %v seconds %d", f.LowerBoundBelowFit, f.LowerBoundAboveFit, f.LowerBoundNewPaths, f.LowerBoundSeconds)
+	}
+	if !strings.Contains(f.LowerBoundNote, "growth below it is conclusive") {
+		t.Fatalf("note %q", f.LowerBoundNote)
+	}
+	n := 0
+	for _, iv := range f.Intervals {
+		switch {
+		case iv.NewPathsLowerBound:
+			n++
+			if iv.PredictedGrowth == nil || !near(*iv.PredictedGrowth, 1000*iv.NewPaths) {
+				t.Fatalf("lower-bound interval %+v", iv)
+			}
+		case iv.PredictedGrowth != nil:
+			t.Fatalf("exact interval with a prediction: %+v", iv)
+		}
+	}
+	if n != 4 {
+		t.Fatalf("%d lower-bound intervals listed", n)
+	}
+	var buf bytes.Buffer
+	Render(&buf, r)
+	out := buf.String()
+	for _, s := range []string{"30 exact covering", "4 lower bound", "lower bnd   4 intervals", "2 grew more, 2 grew less", ">=   500000 new paths", "instance    fseventsd pid 100 up"} {
+		if !strings.Contains(out, s) {
+			t.Fatalf("render lacks %q:\n%s", s, out)
+		}
+	}
+}
+
+// TestLowerBoundWithoutFitAndNegativeSlope covers the note for the other two
+// cases: no fit at all, and a negative slope (the conclusive side flips).
+func TestLowerBoundWithoutFitAndNegativeSlope(t *testing.T) {
+	l := Line{Intervals: []Interval{{Start: 0, End: 3600, NewPaths: 100, Growth: 5, NewPathsLowerBound: true}}}
+	compareLowerBound(&l)
+	if l.LowerBoundIntervals != 1 || l.LowerBoundNote != "no fit to compare them with" || l.Intervals[0].PredictedGrowth != nil {
+		t.Fatalf("no fit: %+v", l)
+	}
+	l = Line{Churn: Fit{OK: true, Slope: -1, Intercept: 1000}, Intervals: []Interval{{Start: 0, End: 3600, NewPaths: 100, Growth: 2000, NewPathsLowerBound: true}}}
+	compareLowerBound(&l)
+	if l.LowerBoundAboveFit != 1 || !near(l.LowerBoundPredicted, 900) || !strings.Contains(l.LowerBoundNote, "growth above it is conclusive") {
+		t.Fatalf("negative slope: %+v", l)
 	}
 }

@@ -16,14 +16,28 @@
 //  2. For each interval: new paths counted by churn (churn intervals that
 //     straddle an edge count in proportion to their overlap), growth (end
 //     minus start), and the average client count when a state record falls in
-//     it. Intervals that touch a restart, daemon downtime, a churn gap, an
-//     overflowed churn interval or too little churn coverage are dropped and
-//     counted by reason.
+//     it. Intervals that touch a restart, daemon downtime, a churn gap or too
+//     little churn coverage are dropped and counted by reason.
+//     An otherwise clean interval that overlaps a lower-bound churn interval
+//     (events were lost: FSEvents must-scan/dropped flags or a full queue) is
+//     not dropped but classed "lower bound": its new-path count is a minimum.
 //  3. For each measure ("line"), fit growth = a + b * new paths by least
-//     squares over the kept intervals, and the competing fit growth = a + b *
-//     client-hours on the intervals where the client count is known.
-//  4. Judge each line against explicit thresholds (DefaultThresholds) as
+//     squares over the exact (kept) intervals only, and the competing fit
+//     growth = a + b * client-hours on the intervals where the client count is
+//     known. A fit needs exact x values; feeding it minimums would bias the
+//     slope (busy hours would look like they grew more per path).
+//  4. Compare each lower-bound interval's growth with the fit's prediction at
+//     its minimum count, and report both counts. With a positive slope the
+//     prediction at a minimum is itself a minimum, so growth BELOW it is
+//     conclusive (that heavy hour grew less than the fit says it should,
+//     whatever its true count); growth above it is not (the true count may be
+//     higher). With a zero or negative slope the reverse holds.
+//  5. Judge each line against explicit thresholds (DefaultThresholds) as
 //     supports / contradicts / not enough data, then combine the two lines.
+//
+// The report also carries the current fseventsd instance's overall numbers
+// (uptime, footprint growth since its first sample, growth per day), so a
+// reader sees directly whether it is leaking at all right now.
 //
 // Rendering lives in render.go, the statistics in stats.go.
 package leak
@@ -55,15 +69,17 @@ const (
 // Reasons an interval is dropped. Order matters: an interval gets the first
 // reason that applies, in this order (see evaluate).
 const (
-	DropRestart       = "fseventsd_restart"  // an fseventsd restart inside it, or it was cut short by one
-	DropDaemonDown    = "daemon_down"        // memory samples more than MaxSampleGap apart inside it
-	DropChurnGap      = "churn_gap"          // overlaps a recorded churn gap (stream re-opening)
-	DropChurnOverflow = "churn_overflowed"   // overlaps a churn interval whose counts are a lower bound
-	DropChurnMissing  = "churn_not_recorded" // churn intervals cover less than MinChurnCoverage of it
+	DropRestart      = "fseventsd_restart"  // an fseventsd restart inside it, or it was cut short by one
+	DropDaemonDown   = "daemon_down"        // memory samples more than MaxSampleGap apart inside it
+	DropChurnGap     = "churn_gap"          // overlaps a recorded churn gap (stream re-opening)
+	DropChurnMissing = "churn_not_recorded" // churn intervals cover less than MinChurnCoverage of it
 )
 
+// Lower-bound intervals are not dropped (see Interval.NewPathsLowerBound); the
+// "churn_overflowed" drop reason of earlier versions no longer occurs.
+
 // dropOrder lists drop reasons for deterministic rendering.
-var dropOrder = []string{DropRestart, DropDaemonDown, DropChurnGap, DropChurnOverflow, DropChurnMissing}
+var dropOrder = []string{DropRestart, DropDaemonDown, DropChurnGap, DropChurnMissing}
 
 // LineThresholds are the "enough data" bars for one measure. All three must be
 // met before a line may support or contradict the hypothesis.
@@ -137,7 +153,8 @@ func DefaultThresholds() Thresholds {
 var Limits = []string{
 	"churn only sees the watched roots (default: your home directory minus ~/Library and ~/.Trash); fseventsd sees the whole volume, so paths created elsewhere are invisible here and show up as noise or in the intercept",
 	"churn counts creation events, not distinct paths fseventsd has never seen: a path deleted and created again (a reinstalled node_modules) counts each time, though fseventsd may already hold it",
-	"intervals that overlap a churn gap, an overflowed churn interval, daemon downtime or an fseventsd restart, or that churn covers less than 90% of, are dropped and counted, never estimated",
+	"intervals that overlap a churn gap, daemon downtime or an fseventsd restart, or that churn covers less than 90% of, are dropped and counted, never estimated",
+	"intervals whose new-path count is a lower bound (FSEvents coalesced or dropped events, or stalewatch's queue overflowed) are kept out of the fit and listed beside it with their minimum counts; their true counts are unknown, so only growth on the conclusive side of the fit's prediction says anything",
 	"footprint comes from top, rounded to the unit top prints (K, M, G) and including allocator slack; one interval's growth can be inside that noise",
 	"string_table_count and num_clients arrive only when fseventsd logs a state record on its own; they cannot be requested",
 	"correlation is not proof: new paths and growth may both follow something else (time of day, one tool that both creates paths and adds watchers)",
@@ -152,6 +169,11 @@ type Input struct {
 	States    []store.GlobalState
 	Churn     []store.ChurnIntervalTotal
 	Gaps      []store.ChurnGap
+	// CurrentFirst and CurrentLast are the first and latest memory samples of
+	// the newest instance, whenever they were taken (the first may predate the
+	// window). Nil means use that instance's samples inside the window.
+	CurrentFirst *store.MemorySample
+	CurrentLast  *store.MemorySample
 }
 
 // Interval is one measured span inside one fseventsd instance.
@@ -167,6 +189,13 @@ type Interval struct {
 	AvgClients *float64 `json:"avg_clients"`
 	// Dropped is "" for a kept interval, else one of the Drop* reasons.
 	Dropped string `json:"dropped"`
+	// NewPathsLowerBound is true when a churn interval overlapping it lost
+	// events: NewPaths is then a minimum. Such an interval (when not dropped)
+	// is kept out of the fit and counted in Line.LowerBoundIntervals.
+	NewPathsLowerBound bool `json:"new_paths_lower_bound"`
+	// PredictedGrowth is the fit's growth at NewPaths, set on lower-bound
+	// intervals that are not dropped when the fit is defined (else nil).
+	PredictedGrowth *float64 `json:"predicted_growth"`
 }
 
 // Line is the analysis of one measure (footprint or string table).
@@ -180,10 +209,26 @@ type Line struct {
 	DroppedTotal int            `json:"dropped_total"`
 	// InProgress is 1 when the current instance has a partial interval that
 	// is not yet long enough (not dropped, just not finished).
-	InProgress    int     `json:"in_progress_intervals"`
-	TotalNewPaths float64 `json:"total_new_paths"`
-	TotalGrowth   float64 `json:"total_growth"`
-	NewPathsSD    float64 `json:"new_paths_stddev"`
+	InProgress int `json:"in_progress_intervals"`
+	// ExactIntervals equals Kept: intervals with an exact new-path count, the
+	// only ones the fit uses.
+	ExactIntervals int `json:"exact_intervals"`
+	// LowerBound* describe clean intervals whose new-path count is a minimum
+	// (not in the fit): how many, how long, their summed minimum counts and
+	// growth, the summed fit prediction at those minimums, and how many grew
+	// above / below their prediction. LowerBoundNote says which side is
+	// conclusive for the fitted slope's sign.
+	LowerBoundIntervals int     `json:"lower_bound_intervals"`
+	LowerBoundSeconds   int64   `json:"lower_bound_seconds"`
+	LowerBoundNewPaths  float64 `json:"lower_bound_new_paths"`
+	LowerBoundGrowth    float64 `json:"lower_bound_growth"`
+	LowerBoundPredicted float64 `json:"lower_bound_predicted_growth"`
+	LowerBoundAboveFit  int     `json:"lower_bound_above_fit"`
+	LowerBoundBelowFit  int     `json:"lower_bound_below_fit"`
+	LowerBoundNote      string  `json:"lower_bound_note"`
+	TotalNewPaths       float64 `json:"total_new_paths"`
+	TotalGrowth         float64 `json:"total_growth"`
+	NewPathsSD          float64 `json:"new_paths_stddev"`
 	// Churn is growth against new paths over the kept intervals; Slope is
 	// growth per new path (bytes or entries).
 	Churn Fit `json:"fit_new_paths"`
@@ -218,15 +263,32 @@ type Report struct {
 	// UnattributedStates counts state records in the window from an fseventsd
 	// pid stalewatch has no instance row for (logged before it was installed);
 	// they cannot be paired with churn and are not used.
-	UnattributedStates int        `json:"unattributed_state_records"`
-	Footprint          Line       `json:"footprint"`
-	StringTable        Line       `json:"string_table"`
-	Verdict            string     `json:"verdict"`
-	Summary            string     `json:"summary"`
-	Missing            []string   `json:"missing"`
-	WaitHours          float64    `json:"wait_hours"`
-	Thresholds         Thresholds `json:"thresholds"`
-	Limits             []string   `json:"limits"`
+	UnattributedStates int `json:"unattributed_state_records"`
+	// Current is the newest fseventsd instance's overall footprint numbers
+	// (nil when it has no memory samples).
+	Current     *InstanceSummary `json:"current_instance"`
+	Footprint   Line             `json:"footprint"`
+	StringTable Line             `json:"string_table"`
+	Verdict     string           `json:"verdict"`
+	Summary     string           `json:"summary"`
+	Missing     []string         `json:"missing"`
+	WaitHours   float64          `json:"wait_hours"`
+	Thresholds  Thresholds       `json:"thresholds"`
+	Limits      []string         `json:"limits"`
+}
+
+// InstanceSummary is one fseventsd instance's overall footprint change: from
+// its first memory sample to its latest, and that change per day.
+type InstanceSummary struct {
+	PID               int     `json:"fseventsd_pid"`
+	StartedAt         string  `json:"started_at"`
+	UptimeSeconds     int64   `json:"uptime_seconds"`
+	FirstSampleAt     string  `json:"first_sample_at"`
+	LastSampleAt      string  `json:"last_sample_at"`
+	FirstFootprint    int64   `json:"first_footprint_bytes"`
+	LastFootprint     int64   `json:"last_footprint_bytes"`
+	GrowthBytes       int64   `json:"growth_bytes"`
+	GrowthPerDayBytes float64 `json:"growth_per_day_bytes"`
 }
 
 // Build loads the window [now-since, now] from the store and analyses it.
@@ -256,6 +318,21 @@ func Load(st *store.Store, now, since int64) (Input, error) {
 	}
 	if in.Gaps, err = st.ChurnGapsSince(since); err != nil {
 		return in, err
+	}
+	// The newest instance's first and latest samples, for its overall numbers.
+	var newest *store.Instance
+	for i := range in.Instances {
+		if newest == nil || in.Instances[i].StartedAt > newest.StartedAt {
+			newest = &in.Instances[i]
+		}
+	}
+	if newest != nil {
+		if in.CurrentFirst, err = st.FirstMemorySampleSince(newest.ID, 0); err != nil {
+			return in, err
+		}
+		if in.CurrentLast, err = st.LatestMemorySample(newest.ID); err != nil {
+			return in, err
+		}
 	}
 	return in, nil
 }
@@ -322,6 +399,11 @@ func Analyze(in Input, th Thresholds) Report {
 		strtab = append(strtab, stringTableIntervals(in, th, instances, inst, samples, statesBy[inst.ID])...)
 	}
 
+	if len(instances) > 0 {
+		newest := instances[len(instances)-1]
+		r.Current = summarizeInstance(in, newest, samplesBy[newest.ID])
+	}
+
 	r.Footprint = analyzeLine("footprint", "bytes",
 		"hourly intervals between memory samples, within one fseventsd instance", footprint, th, th.Footprint)
 	r.Footprint.InProgress = inProgress
@@ -331,6 +413,40 @@ func Analyze(in Input, th Thresholds) Report {
 	waitStringTable(&r.StringTable, th, in)
 	combine(&r)
 	return r
+}
+
+// summarizeInstance returns inst's overall footprint change from its first to
+// its latest sample (in.CurrentFirst/CurrentLast when set for it, else its
+// samples inside the window), or nil without at least one sample. Growth per
+// day is 0 when the two samples coincide.
+func summarizeInstance(in Input, inst store.Instance, windowSamples []store.MemorySample) *InstanceSummary {
+	var first, last *store.MemorySample
+	if len(windowSamples) > 0 {
+		first, last = &windowSamples[0], &windowSamples[len(windowSamples)-1]
+	}
+	if in.CurrentFirst != nil && in.CurrentFirst.InstanceID == inst.ID {
+		first = in.CurrentFirst
+	}
+	if in.CurrentLast != nil && in.CurrentLast.InstanceID == inst.ID {
+		last = in.CurrentLast
+	}
+	if first == nil || last == nil {
+		return nil
+	}
+	s := &InstanceSummary{
+		PID:            inst.PID,
+		StartedAt:      time.Unix(inst.StartedAt, 0).Format(time.RFC3339),
+		UptimeSeconds:  in.Now - inst.StartedAt,
+		FirstSampleAt:  time.Unix(first.SampledAt, 0).Format(time.RFC3339),
+		LastSampleAt:   time.Unix(last.SampledAt, 0).Format(time.RFC3339),
+		FirstFootprint: first.FootprintBytes,
+		LastFootprint:  last.FootprintBytes,
+		GrowthBytes:    last.FootprintBytes - first.FootprintBytes,
+	}
+	if span := last.SampledAt - first.SampledAt; span > 0 {
+		s.GrowthPerDayBytes = float64(s.GrowthBytes) / (float64(span) / 86400)
+	}
+	return s
 }
 
 // instanceForState returns the index of the instance that logged g, or -1.
@@ -424,15 +540,16 @@ func sampleTimes(samples []store.MemorySample) []int64 {
 }
 
 // evaluate measures churn over [start, end] and decides whether the interval
-// is dropped, applying the reasons in dropOrder. Growth and clients are set by
-// the caller.
+// is dropped, applying the reasons in dropOrder, and whether its new-path count
+// is a lower bound (any overlapping churn interval lost events). Growth and
+// clients are set by the caller.
 func evaluate(in Input, th Thresholds, instances []store.Instance, inst store.Instance, sampleTimes []int64, start, end int64) Interval {
 	iv := Interval{InstancePID: inst.PID, Start: start, End: end}
 
 	// New paths: a churn interval overlapping the edge contributes in
 	// proportion to the overlap (events are assumed spread evenly in it).
 	var covered int64
-	overflowed := false
+	lowerBound := false
 	for _, c := range in.Churn {
 		lo, hi := max(c.StartedAt, start), min(c.EndedAt, end)
 		if hi <= lo || c.EndedAt <= c.StartedAt {
@@ -440,9 +557,10 @@ func evaluate(in Input, th Thresholds, instances []store.Instance, inst store.In
 		}
 		covered += hi - lo
 		iv.NewPaths += float64(c.Created) * float64(hi-lo) / float64(c.EndedAt-c.StartedAt)
-		overflowed = overflowed || c.Overflowed
+		lowerBound = lowerBound || c.Overflowed
 	}
 	iv.Coverage = float64(covered) / float64(end-start)
+	iv.NewPathsLowerBound = lowerBound
 
 	switch {
 	case restartInside(instances, inst, start, end):
@@ -451,8 +569,6 @@ func evaluate(in Input, th Thresholds, instances []store.Instance, inst store.In
 		iv.Dropped = DropDaemonDown
 	case gapInside(in.Gaps, start, end):
 		iv.Dropped = DropChurnGap
-	case overflowed:
-		iv.Dropped = DropChurnOverflow
 	case iv.Coverage < th.MinChurnCoverage:
 		iv.Dropped = DropChurnMissing
 	}
@@ -513,7 +629,9 @@ func avgClients(states []store.GlobalState, start, end int64) *float64 {
 	return &avg
 }
 
-// analyzeLine fits and judges one measure. See Thresholds for each rule.
+// analyzeLine fits and judges one measure. See Thresholds for each rule. Only
+// exact intervals enter the fit; lower-bound intervals are compared with it
+// afterwards (compareLowerBound).
 func analyzeLine(name, unit, rule string, ivs []Interval, th Thresholds, lt LineThresholds) Line {
 	l := Line{Name: name, Unit: unit, IntervalRule: rule, Dropped: map[string]int{}, Intervals: ivs,
 		Reasons: []string{}, Missing: []string{}}
@@ -526,6 +644,9 @@ func analyzeLine(name, unit, rule string, ivs []Interval, th Thresholds, lt Line
 		if iv.Dropped != "" {
 			l.Dropped[iv.Dropped]++
 			l.DroppedTotal++
+			continue
+		}
+		if iv.NewPathsLowerBound {
 			continue
 		}
 		l.Kept++
@@ -541,8 +662,10 @@ func analyzeLine(name, unit, rule string, ivs []Interval, th Thresholds, lt Line
 			subGrowth = append(subGrowth, iv.Growth)
 		}
 	}
+	l.ExactIntervals = l.Kept
 	l.NewPathsSD = StdDev(x)
 	l.Churn = LeastSquares(x, y)
+	compareLowerBound(&l)
 	l.ClientIntervals = len(subPaths)
 	if l.ClientIntervals >= th.MinClientIntervals {
 		l.ClientsCompared = true
@@ -594,6 +717,41 @@ func analyzeLine(name, unit, rule string, ivs []Interval, th Thresholds, lt Line
 	return l
 }
 
+// compareLowerBound fills the LowerBound* fields: each clean lower-bound
+// interval's growth against the fit's prediction at its minimum count.
+func compareLowerBound(l *Line) {
+	for i := range l.Intervals {
+		iv := &l.Intervals[i]
+		if iv.Dropped != "" || !iv.NewPathsLowerBound {
+			continue
+		}
+		l.LowerBoundIntervals++
+		l.LowerBoundSeconds += iv.End - iv.Start
+		l.LowerBoundNewPaths += iv.NewPaths
+		l.LowerBoundGrowth += iv.Growth
+		if !l.Churn.OK {
+			continue
+		}
+		predicted := l.Churn.Intercept + l.Churn.Slope*iv.NewPaths
+		iv.PredictedGrowth = &predicted
+		l.LowerBoundPredicted += predicted
+		if iv.Growth > predicted {
+			l.LowerBoundAboveFit++
+		} else {
+			l.LowerBoundBelowFit++
+		}
+	}
+	switch {
+	case l.LowerBoundIntervals == 0:
+	case !l.Churn.OK:
+		l.LowerBoundNote = "no fit to compare them with"
+	case l.Churn.Slope > 0:
+		l.LowerBoundNote = "the slope is positive, so the prediction at a minimum count is itself a minimum: growth below it is conclusive (grew less than the fit says, whatever the true count), growth above it is not (the true count may be higher)"
+	default:
+		l.LowerBoundNote = "the slope is zero or negative, so the prediction at a minimum count is a maximum: growth above it is conclusive (grew more than the fit allows at any count), growth below it is not"
+	}
+}
+
 // waitFootprint estimates hours until the footprint bars could be met:
 // missing intervals at the observed keep rate, and missing growth at the
 // observed growth rate. Spread depends on the workload and is not estimable.
@@ -604,9 +762,11 @@ func waitFootprint(l *Line, th Thresholds, in Input) {
 	known, unknown := 0.0, false
 	lt := th.Footprint
 	if l.Kept < lt.MinIntervals {
+		// Lower-bound intervals are not in the fit, so they count against the
+		// keep rate like dropped ones.
 		keepRate := 1.0
-		if l.Kept+l.DroppedTotal > 0 {
-			keepRate = float64(l.Kept) / float64(l.Kept+l.DroppedTotal)
+		if seen := l.Kept + l.DroppedTotal + l.LowerBoundIntervals; seen > 0 {
+			keepRate = float64(l.Kept) / float64(seen)
 		}
 		if keepRate == 0 {
 			unknown = true
