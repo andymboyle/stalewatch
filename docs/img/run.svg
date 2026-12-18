@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="204" viewBox="0 0 860 204" role="img" aria-label="Illustration of stalewatch run wrapping bun run dev. Vite starts, fseventsd restarts from pid 412 to 9031, stalewatch prints a line saying it is restarting bun run dev so its file watchers are fresh, and Vite starts again.">
+<rect width="860" height="204" rx="10" fill="#1e1e1e"/>
+<rect width="860" height="36" rx="10" fill="#2d2d2d"/><rect y="26" width="860" height="10" fill="#2d2d2d"/>
+<circle cx="22" cy="18" r="6" fill="#ff5f57"/>
+<circle cx="42" cy="18" r="6" fill="#febc2e"/>
+<circle cx="62" cy="18" r="6" fill="#28c840"/>
+<text x="430" y="23" text-anchor="middle" font-family="-apple-system,Helvetica,Arial,sans-serif" font-size="13" fill="#9a9a9a">~/Code/myapp</text>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14">
+<text x="28" y="64"><tspan fill="#7f848e">$ </tspan><tspan fill="#d4d4d4">stalewatch run -- bun run dev</tspan></text>
+<text x="28" y="86"><tspan fill="#d4d4d4">  VITE v6.0.0  ready in 412 ms</tspan></text>
+<text x="28" y="108"><tspan fill="#7f848e">  ...</tspan></text>
+<text x="28" y="130"><tspan fill="#e5c07b">stalewatch: fseventsd restarted (pid 412 -&gt; 9031); restarting bun run dev so its file</tspan></text>
+<text x="28" y="152"><tspan fill="#e5c07b">watchers are fresh</tspan></text>
+<text x="28" y="174"><tspan fill="#d4d4d4">  VITE v6.0.0  ready in 398 ms</tspan></text>
+</g></svg>

@@ -4,6 +4,11 @@ A macOS daemon and CLI that keeps an eye on `fseventsd`, the system's
 file-event daemon. It tracks its memory and its restarts, and it tells you
 which of your processes a restart left silently deaf to file changes.
 
+What `stalewatch stale` tells you after a restart (an illustration of real
+output, shortened, with names changed):
+
+<img src="docs/img/stale.svg" width="860" alt="Illustration of stalewatch stale output with names changed. It lists processes that started before the current fseventsd, grouped by terminal and worktree: a Vite server and a claude (Bun) session marked confirmed deaf in red, a tsc --watch marked expected deaf in yellow, and a node process with no watcher, each with an evidence line.">
+
 ## What it does
 
 - **Watches `fseventsd` and yells when it's in trouble.** It records
@@ -20,6 +25,9 @@ which of your processes a restart left silently deaf to file changes.
   terminal and git worktree, each with an evidence level: `no watcher`,
   `alive`, `confirmed deaf`, `expected deaf` or `unknown`
   ([docs/EVIDENCE.md](docs/EVIDENCE.md)).
+
+  <img src="docs/img/restart.svg" width="860" alt="Diagram. Before the restart, fseventsd pid 312 delivers file events to vite (node), tsc --watch (node) and claude (bun); air (Go) gets its events from the kernel through kqueue. After the restart a new fseventsd, pid 9031, is running. The node and bun processes are still running, but their links are broken: they hear nothing and report no error. air keeps working. Anything started after the restart connects to the new fseventsd normally.">
+
 - **Restarts a dev server for you.** `stalewatch run -- <command>` runs a
   command and restarts it whenever `fseventsd` restarts, so its watchers are
   always fresh. No daemon or config needed.
@@ -68,6 +76,11 @@ What I know:
 - `fseventsd` can grow to tens of GB. One observed case: about 25 GB after 42
   days of uptime on macOS 14.6 (a 36 GB Mac). Other people have written up the
   same growth on macOS 15 and later (see [Related projects](#related-projects)).
+  Here is that instance's string table, from the four days of its state
+  records that stalewatch has:
+
+  <img src="docs/img/string-table.svg" width="860" alt="Line chart of fseventsd's string table count for one instance (pid 312) on one Mac running macOS 14.6, from 15 state records between December 9 and December 13, 2026. It stays in the low thousands on December 9 and 10 (2,030 at the first point), there are no records on December 11, then it climbs from 6.4 million on December 12 to 23,476,940 on December 13.">
+
 - Restarting `fseventsd` (`sudo killall fseventsd`; launchd starts a new one at
   once) clears it.
 - A restart breaks file watching in anything already running on node (Vite,
@@ -218,7 +231,10 @@ its flags. Every view takes `--json` (schema-versioned, for scripts).
 
 ## Run a dev server under stalewatch
 
-The no-setup option. Wrap your dev server and stop thinking about it:
+The no-setup option. Wrap your dev server and stop thinking about it
+(an illustration, not a capture; the same output as text below):
+
+<img src="docs/img/run.svg" width="860" alt="Illustration of stalewatch run wrapping bun run dev. Vite starts, fseventsd restarts from pid 412 to 9031, stalewatch prints a yellow line saying it is restarting bun run dev so its file watchers are fresh, and Vite starts again.">
 
 ```
 $ stalewatch run -- bun run dev

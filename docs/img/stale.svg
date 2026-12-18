@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="468" viewBox="0 0 860 468" role="img" aria-label="Illustration of stalewatch stale output with names changed. After an fseventsd restart it lists processes that started before it, grouped by terminal and worktree: a Vite server and a claude (Bun) session marked confirmed deaf, a tsc --watch marked expected deaf, and a node process with no watcher, each with its evidence.">
+<rect width="860" height="468" rx="10" fill="#1e1e1e"/>
+<rect width="860" height="36" rx="10" fill="#2d2d2d"/><rect y="26" width="860" height="10" fill="#2d2d2d"/>
+<circle cx="22" cy="18" r="6" fill="#ff5f57"/>
+<circle cx="42" cy="18" r="6" fill="#febc2e"/>
+<circle cx="62" cy="18" r="6" fill="#28c840"/>
+<text x="430" y="23" text-anchor="middle" font-family="-apple-system,Helvetica,Arial,sans-serif" font-size="13" fill="#9a9a9a">~/Code/myapp</text>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14">
+<text x="28" y="64"><tspan fill="#7f848e">$ </tspan><tspan fill="#d4d4d4">stalewatch stale</tspan></text>
+<text x="28" y="86"><tspan fill="#d4d4d4">fseventsd pid 9031 started 2026-12-16 10:32:01. 9 tracked processes started before it, ...</tspan></text>
+<text x="28" y="130"><tspan fill="#e06c75">[confirmed deaf]</tspan><tspan fill="#d4d4d4"> [tty ttys003] ~/Code/myapp</tspan></text>
+<text x="28" y="152"><tspan fill="#d4d4d4">   52114  node           deaf     node   age 2d03h   node .../myapp/node_modules/.bin/vite</tspan></text>
+<text x="28" y="174"><tspan fill="#7f848e">          evidence: has a libuv FSEvents thread (uv__cf_loop_runner), and no stream ...</tspan></text>
+<text x="28" y="218"><tspan fill="#e06c75">[confirmed deaf]</tspan><tspan fill="#d4d4d4"> [tty ttys005] ~/Code/api</tspan></text>
+<text x="28" y="240"><tspan fill="#d4d4d4">   47730  claude         deaf     bun    age 13d18h  claude</tspan></text>
+<text x="28" y="262"><tspan fill="#7f848e">          evidence: has a Bun CFThreadLoop thread, and no stream registered in the ...</tspan></text>
+<text x="28" y="306"><tspan fill="#e5c07b">[expected deaf]</tspan><tspan fill="#d4d4d4"> [tty ttys007] ~/Code/api</tspan></text>
+<text x="28" y="328"><tspan fill="#d4d4d4">   50388  node           deaf     node   age 1d22h   node .../typescript/bin/tsc --watch</tspan></text>
+<text x="28" y="350"><tspan fill="#7f848e">          evidence: has a libuv FSEvents thread (uv__cf_loop_runner); no sign of life ...</tspan></text>
+<text x="28" y="394"><tspan fill="#7f848e">[no watcher]</tspan><tspan fill="#d4d4d4"> [tty ttys009] (no git worktree)</tspan></text>
+<text x="28" y="416"><tspan fill="#d4d4d4">   47812  node           deaf     node   age 13d18h  node .../_npx/.../some-mcp-server</tspan></text>
+<text x="28" y="438"><tspan fill="#7f848e">          evidence: no FSEvents run-loop thread when checked at 2026-12-16 10:38 ...</tspan></text>
+</g></svg>

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="430" viewBox="0 0 860 430" role="img" aria-label="Line chart: fseventsd's string table count for one instance (pid 312) on one Mac running macOS 14.6, from 15 state records between December 9 and December 13, 2026. It stays in the low thousands on December 9 and 10, there are no records on December 11, then it climbs steadily from 6.4 million on December 12 to 23,476,940 on December 13.">
+<rect width="860" height="430" rx="10" fill="#1e1e1e"/>
+<g font-family="-apple-system,Helvetica,Arial,sans-serif">
+<text x="28" y="44" font-size="18" font-weight="600" fill="#d4d4d4">fseventsd's string table: 2,000 entries to 23.5 million in four days</text>
+<text x="28" y="70" font-size="13" fill="#9a9a9a">fseventsd state records from the macOS unified log, one Mac, macOS 14.6;</text>
+<text x="28" y="88" font-size="13" fill="#9a9a9a">the instance had been up about 36 days at the first point.</text>
+<line x1="84" y1="378" x2="816" y2="378" stroke="#4b4f57" stroke-width="1"/>
+<text x="72" y="382.5" font-size="13" fill="#7f848e" text-anchor="end">0</text>
+<text x="72" y="336.1" font-size="13" fill="#7f848e" text-anchor="end">5M</text>
+<text x="72" y="289.7" font-size="13" fill="#7f848e" text-anchor="end">10M</text>
+<text x="72" y="243.3" font-size="13" fill="#7f848e" text-anchor="end">15M</text>
+<text x="72" y="196.9" font-size="13" fill="#7f848e" text-anchor="end">20M</text>
+<text x="72" y="150.5" font-size="13" fill="#7f848e" text-anchor="end">25M</text>
+<line x1="84.0" y1="378" x2="84.0" y2="383" stroke="#4b4f57"/>
+<text x="84.0" y="400" font-size="13" fill="#7f848e" text-anchor="middle">Dec 9</text>
+<line x1="230.4" y1="378" x2="230.4" y2="383" stroke="#4b4f57"/>
+<text x="230.4" y="400" font-size="13" fill="#7f848e" text-anchor="middle">Dec 10</text>
+<line x1="376.8" y1="378" x2="376.8" y2="383" stroke="#4b4f57"/>
+<text x="376.8" y="400" font-size="13" fill="#7f848e" text-anchor="middle">Dec 11</text>
+<line x1="523.2" y1="378" x2="523.2" y2="383" stroke="#4b4f57"/>
+<text x="523.2" y="400" font-size="13" fill="#7f848e" text-anchor="middle">Dec 12</text>
+<line x1="669.6" y1="378" x2="669.6" y2="383" stroke="#4b4f57"/>
+<text x="669.6" y="400" font-size="13" fill="#7f848e" text-anchor="middle">Dec 13</text>
+<line x1="816.0" y1="378" x2="816.0" y2="383" stroke="#4b4f57"/>
+<text x="816.0" y="400" font-size="13" fill="#7f848e" text-anchor="middle">Dec 14</text>
+<text x="72" y="130" font-size="12" fill="#7f848e" text-anchor="end">entries</text>
+<polyline points="169.7,378.0 178.2,378.0 199.6,378.0 280.1,378.0 281.1,378.0" fill="none" stroke="#4a9fe0" stroke-width="2" stroke-linejoin="round"/>
+<line x1="281.1" y1="378.0" x2="564.0" y2="318.9" stroke="#4a9fe0" stroke-width="2" stroke-dasharray="4 5" opacity="0.7"/>
+<polyline points="564.0,318.9 620.6,301.3 634.2,289.8 654.5,256.3 669.1,239.8 671.2,236.4 698.5,206.4 699.8,205.2 740.0,170.7 750.7,160.1" fill="none" stroke="#4a9fe0" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="169.7" cy="378.0" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="178.2" cy="378.0" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="199.6" cy="378.0" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="280.1" cy="378.0" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="281.1" cy="378.0" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="564.0" cy="318.9" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="620.6" cy="301.3" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="634.2" cy="289.8" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="654.5" cy="256.3" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="669.1" cy="239.8" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="671.2" cy="236.4" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="698.5" cy="206.4" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="699.8" cy="205.2" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="740.0" cy="170.7" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<circle cx="750.7" cy="160.1" r="4.5" fill="#4a9fe0" stroke="#1e1e1e" stroke-width="2"/>
+<text x="422.6" y="328" font-size="12" fill="#7f848e" text-anchor="middle">no records</text>
+<text x="169.7" y="364.0" font-size="13" fill="#d4d4d4" text-anchor="middle">2,030</text>
+<text x="756.7" y="148.1" font-size="13" fill="#d4d4d4" text-anchor="end">23,476,940</text>
+</g></svg>
