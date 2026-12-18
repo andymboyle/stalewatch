@@ -218,6 +218,21 @@ memory and `string_table_count` change over the same window. The last part is
 correlation, not proof: stalewatch sees what was sent to `fseventsd`, not what
 it keeps.
 
+How exact the counts are: each interval keeps its total of new paths in a
+counter of its own, apart from the per-directory breakdown, so the total stays
+exact however many directories a burst touches. The breakdown is capped at
+`churn.max_buckets` directories per interval; past the cap, new directories
+are counted under an `(other)` bucket and the interval is reported as
+`truncated` (attribution coarser, totals still exact). Counts become a lower
+bound only when events were really lost: stalewatch's own queue was full, or
+FSEvents flagged an event "must scan subdirectories", "user dropped" or
+"kernel dropped" for a path that covers the watched, non-excluded tree
+(FSEvents then coalesced or dropped the per-file events under it). Such
+intervals are reported as `LOWER BOUND`; loss flags on paths inside an
+excluded directory such as `~/Library` are counted (`must_scan_ignored_events`
+in `--json`) but do not make an interval a lower bound. Intervals stored by
+older versions keep the `overflowed` flag they were stored with.
+
 ```
 churn since 2026-12-15 18:22:25 (20m window)
 coverage    4 intervals, 18m observed, 1109 events (0 excluded)
@@ -267,8 +282,25 @@ client count where a state record falls in it. A least-squares line of growth
 against new paths gives bytes (or string-table entries) per new path and its
 R²; the same against client-hours is the competing explanation. Intervals that
 contain an `fseventsd` restart (or are cut short by one), daemon downtime
-(memory samples over 15 minutes apart), a churn gap, an overflowed churn
-interval, or less than 90% churn coverage are dropped and counted by reason.
+(memory samples over 15 minutes apart), a churn gap, or less than 90% churn
+coverage are dropped and counted by reason.
+
+Lower-bound intervals: an otherwise clean interval that overlaps a churn
+interval whose counts are a lower bound (see `stalewatch churn` above) is
+neither dropped nor fitted. Those are usually the busiest hours, exactly the
+ones the hypothesis is about, so they are listed beside the fit with their
+minimum new-path count, their growth, and the fit's prediction at that minimum.
+They stay out of the fit because a least-squares line needs exact x values;
+feeding it minimums would make busy hours look like more growth per path. The
+comparison is one-sided: with a positive slope the prediction at a minimum is
+itself a minimum, so an hour that grew less than it grew less than the fit
+says whatever its true count (conclusive), while an hour that grew more may
+simply have had more paths (not conclusive). With a zero or negative slope
+the reverse holds. The report says which side applies.
+
+The `instance` line gives the current `fseventsd` instance's uptime, its
+footprint growth since its first sample and that growth per day, so it is
+plain whether it is leaking at all right now.
 
 Verdicts, per measure and then combined (two measures that disagree give "not
 enough data yet"):
@@ -282,18 +314,25 @@ enough data yet"):
 The thresholds are deliberately conservative: a few hours after a restart the
 answer is "not enough data yet", with what is missing and a rough estimate of
 how long until it can say more. `--json` includes every interval with its drop
-reason and the thresholds used.
+reason, lower-bound flag and prediction, the thresholds used, per measure
+`exact_intervals`, `lower_bound_intervals` and the `lower_bound_*` totals, and
+the current instance's numbers under `current_instance`.
 
 ```
 hypothesis  fseventsd's memory footprint and string table grow with the number of new paths created, not with the number of watchers
 window      since 2026-12-08 21:57:11 (7d00h); 5 fseventsd instances with memory samples
+instance    fseventsd pid 29420 up 1d23h; footprint 4.6 MiB -> 7.9 MiB since its first sample (+3.4 MiB, +1.7 MiB per day)
 
 footprint (memory footprint from top; hourly intervals between memory samples, within one fseventsd instance)
-  intervals   3 kept covering 3h04m; 5 dropped (4 fseventsd_restart, 1 churn_not_recorded); 1 in progress
-  new paths   14765 in kept intervals (standard deviation 6096 per interval)
-  growth      +1.9 MiB in kept intervals
+  intervals   3 exact covering 3h04m; 2 lower bound; 5 dropped (4 fseventsd_restart, 1 churn_not_recorded); 1 in progress
+  new paths   14765 in exact intervals (standard deviation 6096 per interval)
+  growth      +1.9 MiB in exact intervals
   vs paths    +54.7 bytes per new path, intercept +371.9 KiB per interval, R² 0.42 (n 3)
   vs clients  not compared: 0 kept intervals with a known client count (need 6)
+  lower bnd   2 intervals (2h01m) not in the fit: >= 1061037 new paths, growth +400.0 KiB, fit predicts +56.1 MiB at those minimums; 0 grew more, 2 grew less
+              the slope is positive, so the prediction at a minimum count is itself a minimum: growth below it is conclusive (grew less than the fit says, whatever the true count), growth above it is not (the true count may be higher)
+              2026-12-09 08:56:42  >=   953390 new paths  growth -16.0 KiB, fit +50.1 MiB
+              2026-12-09 11:35:42  >=   107647 new paths  growth +416.0 KiB, fit +6.0 MiB
   result      NOT ENOUGH DATA YET
               missing: 3 of 24 kept intervals
               missing: growth over kept intervals 1.9 MiB, need 64.0 MiB
@@ -317,7 +356,9 @@ Known limits, also printed with every report: churn sees only the watched
 roots while `fseventsd` sees the whole volume; churn counts creation events,
 not distinct paths `fseventsd` has never seen; the footprint from `top` is
 coarse; `string_table_count` and client counts arrive only when `fseventsd`
-logs a state record, which cannot be requested; and correlation is not proof.
+logs a state record, which cannot be requested; intervals with lower-bound
+new-path counts are kept out of the fit and only their one-sided comparison
+with it is evidence; and correlation is not proof.
 
 `stalewatch clients [--json]` - the latest FSEvents client dump `fseventsd`
 logged (who is watching what, and how many events are queued).
@@ -575,8 +616,9 @@ true), `max_samples_per_poll` (default 4) and `max_samples_per_hour` (default
 Churn attribution is configured under `churn`: `enabled` (default true),
 `roots` (default `["~"]`), `exclude` (default `~/Library` and `~/.Trash`),
 `heavy_subtrees` (directory names counted separately, such as `node_modules`
-and `.git`), `interval_seconds` (default 300) and limits on buckets and the
-event queue.
+and `.git`), `interval_seconds` (default 300), `max_buckets` (default 2000
+directories per interval, the rest counted under `(other)`) and `queue_size`
+(default 65536 events).
 
 ## Claude Code integration
 
@@ -663,8 +705,11 @@ days (configurable) is pruned. Details and paths are in
   load average around 20): the daemon process itself used 0.51 s of CPU in its
   first 16 minutes and about 21 MB resident memory. The larger cost is the
   `log` and `top` subprocesses above, which run with or without churn. When a
-  burst outruns the event queue, an interval is marked `overflowed` and its
-  counts are a lower bound. Set `"churn": {"enabled": false}` to turn it off.
+  burst outruns the event queue, or FSEvents coalesces or drops events under
+  the watched tree (its must-scan-subdirectories and dropped flags), the
+  interval's counts are a lower bound; a burst that touches more directories
+  than `churn.max_buckets` only coarsens attribution (the `(other)` bucket),
+  totals stay exact. Set `"churn": {"enabled": false}` to turn it off.
 - Only processes of the current user are tracked.
 - `stalewatch leak` measures correlation over stalewatch's own samples, not
   cause. It needs about a day of clean hourly intervals inside long-lived
