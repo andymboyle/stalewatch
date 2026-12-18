@@ -2,7 +2,7 @@
 
 What changed in each release, newest first.
 
-## Unreleased
+## 0.1.1 (2026-12-18)
 
 - **CI now runs a linter.** golangci-lint 2.16 runs on every push, after the
   tests. `make lint` runs it locally, and the rules are in `.golangci.yml`.
