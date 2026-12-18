@@ -46,6 +46,9 @@ everything crawled. None of my own processes were the problem. It was
 `fseventsd`, a macOS system daemon I had never once thought about, sitting at
 about 25 GB.
 
+And if I started Zoom, my computer started levitating with anger. So,
+something had to be done.
+
 Restarting `fseventsd` fixed the memory right away. Swap fell from about 18 GB
 to 7 GB. But then the second problem showed up. Hot reload and type checking
 quietly stopped working in terminals all over the machine. Nothing crashed.
