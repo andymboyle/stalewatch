@@ -188,15 +188,15 @@ func OpenWriter(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("apply schema to %s: %w", path, err)
 	}
 	if _, err := db.Exec(recoverySchema); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("apply recovery schema to %s: %w", path, err)
 	}
 	if err := migrate(db); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", path, err)
 	}
 	return &Store{DB: db}, nil
@@ -260,7 +260,7 @@ func OpenReader(path string) (*Store, error) {
 		return nil, fmt.Errorf("open %s read-only: %w", path, err)
 	}
 	if err := db.Ping(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("open %s read-only: %w", path, err)
 	}
 	return &Store{DB: db}, nil

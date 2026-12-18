@@ -170,7 +170,7 @@ func Inspect(path string) Binary {
 	if err != nil {
 		return b
 	}
-	defer closeFile()
+	defer func() { _ = closeFile() }()
 	b.Readable = true
 	for _, l := range f.Loads {
 		seg, ok := l.(*macho.Segment)
@@ -255,7 +255,7 @@ func openMachO(path string) (*macho.File, func() error, error) {
 			return a.File, fat.Close, nil
 		}
 	}
-	fat.Close()
+	_ = fat.Close()
 	return nil, nil, fmt.Errorf("%s has no %s slice", path, runtime.GOARCH)
 }
 

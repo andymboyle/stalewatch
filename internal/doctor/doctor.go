@@ -90,7 +90,7 @@ func Run(env Env) Report {
 	st, dbCheck := openDatabase(env)
 	r.Checks = append(r.Checks, dbCheck)
 	if st != nil {
-		defer st.Close()
+		defer func() { _ = st.Close() }()
 		r.Checks = append(r.Checks, checkFresh(st, cfg, env))
 	} else {
 		r.Checks = append(r.Checks, Check{Name: "daemon fresh", Status: Fail, Detail: "no database to read the last poll from", Fix: "see the database line"})
@@ -222,7 +222,7 @@ func openDatabase(env Env) (*store.Store, Check) {
 	switch {
 	case err != nil:
 		c.Status, c.Detail = Fail, "database unreadable: "+err.Error()
-		st.Close()
+		_ = st.Close()
 		return nil, c
 	case len(problems) > 0:
 		c.Status, c.Detail = Warn, "schema is older than this binary: "+strings.Join(problems, ", ")

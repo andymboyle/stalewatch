@@ -175,7 +175,7 @@ func Run(paths config.Paths, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("open lock %s: %w", paths.LockPath, err)
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("another stalewatch daemon holds %s; only one writer may run", paths.LockPath)
 	}
@@ -668,7 +668,7 @@ func applyRestartMarkers(st *store.Store, paths config.Paths, logger *slog.Logge
 		logger.Error("open restart markers failed", "err", err.Error())
 		return
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		var m RestartMarker

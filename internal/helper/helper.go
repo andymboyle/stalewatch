@@ -140,9 +140,9 @@ func Install(user string, isTTY bool, in io.Reader, out io.Writer, run Runner, t
 		return fmt.Errorf("create temp sudoers file: %w", err)
 	}
 	tmp := f.Name()
-	defer os.Remove(tmp)
+	defer func() { _ = os.Remove(tmp) }()
 	if _, err := f.WriteString(rule); err != nil {
-		f.Close()
+		_ = f.Close()
 		return fmt.Errorf("write %s: %w", tmp, err)
 	}
 	if err := f.Close(); err != nil {

@@ -138,9 +138,9 @@ func TestHistoryWithoutDatabaseFailsAsJSON(t *testing.T) {
 // carries colour.
 func TestColourControl(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
-	os.Unsetenv("NO_COLOR")
+	_ = os.Unsetenv("NO_COLOR")
 	t.Setenv("CLICOLOR_FORCE", "")
-	os.Unsetenv("CLICOLOR_FORCE")
+	_ = os.Unsetenv("CLICOLOR_FORCE")
 	_, out, _ := runCaptured(t, t.TempDir(), "doctor")
 	if strings.Contains(out, "\x1b[") {
 		t.Fatalf("default output has escape codes:\n%q", out)

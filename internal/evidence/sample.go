@@ -42,8 +42,8 @@ func RunSample(pid int) SampleRun {
 		return SampleRun{Err: fmt.Errorf("create sample output file: %w", err)}
 	}
 	path := f.Name()
-	f.Close()
-	defer os.Remove(path)
+	_ = f.Close()
+	defer func() { _ = os.Remove(path) }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), sampleTimeout)
 	defer cancel()

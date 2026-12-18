@@ -93,7 +93,7 @@ func RunCycle(dir string, open OpenFunc, canary Watcher, timeout, pollEvery time
 	if err := os.WriteFile(path, []byte(name+"\n"), 0o644); err != nil {
 		return fail(fmt.Sprintf("write probe file: %v", err))
 	}
-	defer os.Remove(path)
+	defer func() { _ = os.Remove(path) }()
 
 	deadline := written.Add(timeout)
 	for {

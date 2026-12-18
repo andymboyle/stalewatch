@@ -100,7 +100,7 @@ func facts(env Env) (session.Facts, error) {
 	if err != nil {
 		return session.Facts{}, err
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	cfg, cfgProblem, err := session.LoadConfig(st, env.Paths.ConfigPath)
 	if err != nil {
 		return session.Facts{}, err

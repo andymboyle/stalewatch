@@ -255,7 +255,7 @@ func run(cmd string, args []string) int {
 		if err != nil {
 			return failView("leak", *asJSON, err)
 		}
-		defer st.Close()
+		defer func() { _ = st.Close() }()
 		r, err := leak.Build(st, time.Now(), since)
 		if err != nil {
 			return failView("leak", *asJSON, err)
@@ -495,7 +495,7 @@ func runConfig(paths config.Paths, args []string) int {
 			fmt.Printf("%s is valid\n\neffective config (file merged over defaults):\n", paths.ConfigPath)
 		}
 		data, _ := config.Encode(cfg)
-		os.Stdout.Write(data)
+		_, _ = os.Stdout.Write(data)
 	}
 	if !valid {
 		return 1
@@ -617,7 +617,8 @@ func runDaemon(paths config.Paths) int {
 	if err != nil {
 		return fail(err)
 	}
-	defer f.Close()
+	// A close error at exit has nowhere left to go: the logger writes to f.
+	defer func() { _ = f.Close() }()
 	logger := slog.New(slog.NewJSONHandler(f, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	logger.Info("starting", "version", version.Version, "commit", version.Commit)
 	if err := daemon.Run(paths, logger); err != nil {
@@ -636,7 +637,7 @@ func runStatus(paths config.Paths, asJSON bool, pid int) int {
 	if err != nil {
 		return failView("status", asJSON, err)
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	cfg, cfgProblem, err := session.LoadConfig(st, paths.ConfigPath)
 	if err != nil {
 		return failView("status", asJSON, err)
@@ -664,7 +665,7 @@ func runView(cmd string, paths config.Paths, asJSON bool, hours int) int {
 	if err != nil {
 		return failView(cmd, asJSON, err)
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	switch cmd {
 	case "stale":
 		r, err := report.BuildStale(st, live)
@@ -713,7 +714,7 @@ func runChurn(paths config.Paths, asJSON bool, since time.Duration, top int) int
 	if err != nil {
 		return failView("churn", asJSON, err)
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	r, err := report.BuildChurn(st, live, since, top)
 	if err != nil {
 		return failView("churn", asJSON, err)
@@ -787,7 +788,7 @@ func runServices(paths config.Paths, args []string) int {
 		return failView("services", *asJSON, err)
 	}
 	if st != nil {
-		defer st.Close()
+		defer func() { _ = st.Close() }()
 	}
 	r, err := report.BuildServices(st, cfg, time.Now())
 	if err != nil {
