@@ -1,6 +1,6 @@
 // sample.go runs /usr/bin/sample on one process and finds its FSEvents
 // run-loop threads in the call graph. It is the expensive half of watcher
-// detection: about 1 s of CPU and 5 s of wall time per process (most of it
+// detection: about 0.1 s of CPU and 1.2 s of wall time per process (most of it
 // symbolication), and the process is briefly suspended while its stacks are
 // read. Only the daemon calls RunSample, at most once per process plus rare
 // re-checks (internal/daemon/evidence.go); the hook, status line and every

@@ -142,7 +142,6 @@ uninstall-helper` and `stalewatch setup claude-code --remove`).
 
 ## Reporting a vulnerability
 
-Report security problems privately through GitHub's private vulnerability
-reporting: https://github.com/andymboyle/stalewatch/security/advisories/new
-
-Do not open a public issue for a security problem.
+Open an issue at https://github.com/andymboyle/stalewatch/issues . Leave out
+anything that would let someone else exploit the problem before it is fixed,
+and say so in the issue if there are details you would rather share privately.

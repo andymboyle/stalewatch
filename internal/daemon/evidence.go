@@ -16,7 +16,7 @@
 //     too. Short-lived dispatch worker threads come and go all the time, which
 //     is why a new thread must persist before it counts.
 //
-// Cost control for `sample` (about 1 s CPU and 5 s wall per process): samples
+// Cost control for `sample` (measured at about 1.2 s wall and 0.1 s CPU per process): samples
 // run on one background goroutine per batch, two at a time, at nice 20; a batch
 // holds at most watcher_evidence.max_samples_per_poll processes; at most
 // max_samples_per_hour run per rolling hour; never-checked processes go first.
