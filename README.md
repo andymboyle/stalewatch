@@ -55,7 +55,14 @@ says what it rests on.
 
 ## Why the hell did you write this?
 
-Because my Mac ground to a halt and it took me way too long to figure out why.
+Have you ever had too many Claude terminals running for six weeks straight,
+and your Mac started using all its swap because a system daemon you'd never
+heard of quietly ate 25 GB, and then when you restarted it half your dev
+servers silently stopped hot reloading, so you wrote a daemon to keep an eye
+on the daemon?
+
+I heard you like daemons bro so I put a daemon in your daemon to watch your
+daemon while you daemon.
 
 I keep a lot of long-running terminals open at once. Mostly AI coding agents
 (Claude Code), each in its own git worktree with its own dev server, type
