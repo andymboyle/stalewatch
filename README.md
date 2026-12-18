@@ -1,6 +1,6 @@
 # stalewatch
 
-A macOS daemon and CLI that keeps an eye on `fseventsd`, the system's
+A macOS daemon 😈 and CLI that keeps an eye on `fseventsd`, the system's
 file-event daemon. It tracks its memory and its restarts, and it tells you
 which of your processes a restart left silently deaf to file changes.
 
