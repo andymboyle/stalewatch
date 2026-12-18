@@ -61,6 +61,8 @@ heard of quietly ate 25 GB, and then when you restarted it half your dev
 servers silently stopped hot reloading, so you wrote a daemon to keep an eye
 on the daemon?
 
+Yeah me too weird we both had this extremely specific, niche problem.
+
 I heard you like daemons bro so I put a daemon in your daemon to watch your
 daemon while you daemon.
 
