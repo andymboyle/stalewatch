@@ -1,5 +1,11 @@
 # stalewatch
 
+[![CI](https://github.com/andymboyle/stalewatch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/andymboyle/stalewatch/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/andymboyle/stalewatch)](https://github.com/andymboyle/stalewatch/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go 1.26+](https://img.shields.io/badge/go-1.26%2B-00ADD8.svg?logo=go)](go.mod)
+[![macOS 14+](https://img.shields.io/badge/macOS-14%2B-lightgrey.svg?logo=apple)](#requirements)
+
 A macOS daemon 😈 and CLI that keeps an eye on `fseventsd`, the system's
 file-event daemon. It tracks its memory and its restarts, and it tells you
 which of your processes a restart left silently deaf to file changes.

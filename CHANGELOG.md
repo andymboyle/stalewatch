@@ -2,7 +2,7 @@
 
 What changed in each release, newest first.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-18)
 
 - **Tracks `fseventsd`'s memory and restarts.** By default the daemon checks
   the `fseventsd` pid every 30 s, reads its footprint from `top` every 2
