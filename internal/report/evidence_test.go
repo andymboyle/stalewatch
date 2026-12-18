@@ -79,7 +79,7 @@ func TestStaleCountRule(t *testing.T) {
 		}
 	}
 	var buf bytes.Buffer
-	RenderStale(&buf, r)
+	RenderStale(&buf, r, false)
 	for _, w := range []string{"4 tracked processes started before it, 2 count as stale: 1 confirmed deaf, 1 expected deaf, 1 alive, 1 no watcher, 0 unknown, 0 expected fine",
 		"[confirmed deaf] [tty ttys005]", "[no watcher] [tty ttys005]", "evidence: has a libuv FSEvents thread (uv__cf_loop_runner), and no stream registered in the complete client dump"} {
 		if !strings.Contains(buf.String(), w) {

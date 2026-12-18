@@ -202,7 +202,7 @@ func TestDoctor(t *testing.T) {
 				t.Errorf("exit = %d, want %d", r.ExitCode, c.wantExit)
 			}
 			var out bytes.Buffer
-			Render(&out, r)
+			Render(&out, r, false)
 			if !strings.Contains(out.String(), "exit "+strconv.Itoa(c.wantExit)) {
 				t.Errorf("render:\n%s", out.String())
 			}

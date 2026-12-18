@@ -257,7 +257,7 @@ func TestStatusProbesTooLargeAndCanary(t *testing.T) {
 	}
 
 	var buf strings.Builder
-	RenderStatus(&buf, s)
+	RenderStatus(&buf, s, false)
 	out := buf.String()
 	for _, want := range []string{
 		"too large   1 \"event table has grown too large\" warnings this instance (latest ",

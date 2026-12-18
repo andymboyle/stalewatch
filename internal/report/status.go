@@ -23,6 +23,7 @@ import (
 	"io"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/andymboyle/stalewatch/internal/classify"
@@ -684,81 +685,86 @@ func buildCaller(callerPID int, live Live, tracked []TrackedProcess) (CallerStat
 	return c, nil
 }
 
-// RenderStatus prints the human-readable status.
-func RenderStatus(w io.Writer, s Status) {
-	fmt.Fprintf(w, "fseventsd   pid %d, started %s (up %s)", s.Fseventsd.PID, shortTime(s.Fseventsd.StartedAt), format.HumanDuration(time.Duration(s.Fseventsd.UptimeSeconds)*time.Second))
+// RenderStatus prints the human-readable status. Each line starts with a field
+// name padded to statusFieldWidth. color (format.ColorEnabled in cmd/stalewatch)
+// dims the field names, colours the verdict, true alert values and the verdict
+// labels; everything else stays plain.
+func RenderStatus(w io.Writer, s Status, color bool) {
+	fmt.Fprintf(w, "%spid %d, started %s (up %s)", statusField(color, "fseventsd"), s.Fseventsd.PID, shortTime(s.Fseventsd.StartedAt), format.HumanDuration(time.Duration(s.Fseventsd.UptimeSeconds)*time.Second))
 	if !s.Fseventsd.RecordedByDaemon {
 		fmt.Fprint(w, "  [not yet recorded by the daemon]")
 	}
 	fmt.Fprintln(w)
 	if s.Memory != nil {
-		fmt.Fprintf(w, "memory      %s footprint (%s compressed), sampled %s ago\n", format.HumanBytes(s.Memory.FootprintBytes), format.HumanBytes(s.Memory.CompressedBytes),
+		fmt.Fprintf(w, "%s%s footprint (%s compressed), sampled %s ago\n", statusField(color, "memory"), format.HumanBytes(s.Memory.FootprintBytes), format.HumanBytes(s.Memory.CompressedBytes),
 			format.HumanDuration(time.Duration(s.Memory.AgeSeconds)*time.Second))
-		fmt.Fprintf(w, "growth      %s over last hour, %s over last day\n", growthText(s.Memory.GrowthBytesPerHourLast1), growthText(s.Memory.GrowthBytesPerHourLast24))
+		fmt.Fprintf(w, "%s%s over last hour, %s over last day\n", statusField(color, "growth"), growthText(s.Memory.GrowthBytesPerHourLast1), growthText(s.Memory.GrowthBytesPerHourLast24))
 	} else {
-		fmt.Fprintln(w, "memory      no sample for this instance yet")
+		fmt.Fprintf(w, "%sno sample for this instance yet\n", statusField(color, "memory"))
 	}
 	if s.StateRecord != nil {
 		owner := "current instance"
 		if !s.StateRecord.FromCurrentInstance {
 			owner = fmt.Sprintf("previous instance pid %d", s.StateRecord.DaemonPID)
 		}
-		fmt.Fprintf(w, "state log   string_table_count %d, num_clients %d at %s (%s ago, %s)\n", s.StateRecord.StringTableCount, s.StateRecord.NumClients,
+		fmt.Fprintf(w, "%sstring_table_count %d, num_clients %d at %s (%s ago, %s)\n", statusField(color, "state log"), s.StateRecord.StringTableCount, s.StateRecord.NumClients,
 			shortTime(s.StateRecord.LoggedAt), format.HumanDuration(time.Duration(s.StateRecord.AgeSeconds)*time.Second), owner)
 	} else {
-		fmt.Fprintln(w, "state log   no Global State record seen yet (they appear irregularly)")
+		fmt.Fprintf(w, "%sno Global State record seen yet (they appear irregularly)\n", statusField(color, "state log"))
 	}
 	prev := "unknown"
 	if s.LastRestart.PreviousPID != nil {
 		prev = strconv.Itoa(*s.LastRestart.PreviousPID)
 	}
-	fmt.Fprintf(w, "restart     last at %s (previous pid %s, source %s)", shortTime(s.LastRestart.At), prev, s.LastRestart.Source)
+	fmt.Fprintf(w, "%slast at %s (previous pid %s, source %s)", statusField(color, "restart"), shortTime(s.LastRestart.At), prev, s.LastRestart.Source)
 	if s.LastRestart.Reason != "" {
 		fmt.Fprintf(w, ": %s", s.LastRestart.Reason)
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "alerts      memory>%s: %v, string_table>%d: %v, notified this instance: %d\n", format.HumanBytes(s.Alerts.MemoryThresholdBytes), s.Alerts.MemoryOverThreshold,
-		s.Alerts.StringTableThreshold, s.Alerts.StringTableOverThreshold, len(s.Alerts.Notified))
-	renderNewSections(w, s)
+	fmt.Fprintf(w, "%smemory>%s: %s, string_table>%d: %s, notified this instance: %d\n", statusField(color, "alerts"), format.HumanBytes(s.Alerts.MemoryThresholdBytes), alertValue(color, s.Alerts.MemoryOverThreshold),
+		s.Alerts.StringTableThreshold, alertValue(color, s.Alerts.StringTableOverThreshold), len(s.Alerts.Notified))
+	renderNewSections(w, s, color)
 	if s.Daemon.SecondsSinceLastPoll >= 0 {
 		fresh := "fresh"
 		if !s.Daemon.Fresh {
 			fresh = "STALE: daemon may not be running"
 		}
-		fmt.Fprintf(w, "daemon      pid %d, last poll %s ago (%s)\n", s.Daemon.PID, format.HumanDuration(time.Duration(s.Daemon.SecondsSinceLastPoll)*time.Second), fresh)
+		fmt.Fprintf(w, "%spid %d, last poll %s ago (%s)\n", statusField(color, "daemon"), s.Daemon.PID, format.HumanDuration(time.Duration(s.Daemon.SecondsSinceLastPoll)*time.Second), fresh)
 	} else {
-		fmt.Fprintln(w, "daemon      has never polled")
+		fmt.Fprintf(w, "%shas never polled\n", statusField(color, "daemon"))
 	}
-	fmt.Fprintf(w, "processes   %d tracked alive, %d started before fseventsd, %d count as stale (run `stalewatch stale`)\n",
+	fmt.Fprintf(w, "%s%d tracked alive, %d started before fseventsd, %d count as stale (run `stalewatch stale`)\n", statusField(color, "processes"),
 		s.TrackedLiveCount, s.PossiblyStaleCount, s.StaleCount)
-	fmt.Fprintf(w, "            %s\n", s.StaleVerdicts.Text())
+	fmt.Fprintf(w, "            %s\n", s.StaleVerdicts.Render(color))
 	if c := s.Caller; c != nil {
-		fmt.Fprintf(w, "pid %d      %s, started %s, tracked=%v, basis=%s, possibly affected=%v\n", c.PID, c.Name, shortTime(c.StartedAt), c.Tracked, c.Basis, c.PossiblyAffected)
-		fmt.Fprintf(w, "            %s\n", c.Explanation)
+		// "pid N" is the field name here; it is not padded to statusFieldWidth.
+		fmt.Fprintf(w, "%s      %s, started %s, tracked=%v, basis=%s, possibly affected=%v\n", format.Dim(color, fmt.Sprintf("pid %d", c.PID)), c.Name, shortTime(c.StartedAt), c.Tracked, c.Basis, c.PossiblyAffected)
+		fmt.Fprintf(w, "            %s\n", paintLabels(color, c.Explanation))
 	}
 	if s.ConfigError != "" {
-		fmt.Fprintf(w, "config      config invalid: %s (running on the previous settings; see `stalewatch config check`)\n", s.ConfigError)
+		fmt.Fprintf(w, "%sconfig invalid: %s (running on the previous settings; see `stalewatch config check`)\n", statusField(color, "config"), s.ConfigError)
 	}
-	fmt.Fprintf(w, "verdict     %s (exit %d)\n", s.Verdict, s.ExitCode)
+	fmt.Fprintf(w, "%s%s (exit %d)\n", statusField(color, "verdict"), paintStatusVerdict(color, s.Verdict), s.ExitCode)
 	for _, r := range s.Reasons {
 		fmt.Fprintf(w, "  - %s\n", r)
 	}
 }
 
-// renderNewSections prints the table-too-large, probe, canary and auto-restart lines.
-func renderNewSections(w io.Writer, s Status) {
+// renderNewSections prints the table-too-large, probe, canary and auto-restart
+// lines; color only dims their field names.
+func renderNewSections(w io.Writer, s Status, color bool) {
 	t := s.TableTooLarge
 	latest := "never seen"
 	if t.LatestAt != "" {
 		latest = fmt.Sprintf("latest %s from pid %d", shortTime(t.LatestAt), t.LatestDaemonPID)
 	}
-	fmt.Fprintf(w, "too large   %d \"event table has grown too large\" warnings this instance (%s)\n", t.CurrentInstanceCount, latest)
+	fmt.Fprintf(w, "%s%d \"event table has grown too large\" warnings this instance (%s)\n", statusField(color, "too large"), t.CurrentInstanceCount, latest)
 
 	p := s.Probes
 	if p.IntervalSeconds == 0 {
-		fmt.Fprintln(w, "probes      disabled (probe_interval_seconds is 0)")
+		fmt.Fprintf(w, "%sdisabled (probe_interval_seconds is 0)\n", statusField(color, "probes"))
 	} else {
-		fmt.Fprintf(w, "probes      fresh %s (last success %s); canary %s (last success %s)\n",
+		fmt.Fprintf(w, "%sfresh %s (last success %s); canary %s (last success %s)\n", statusField(color, "probes"),
 			probeText(p.Fresh), sinceText(p.SecondsSinceFreshSuccess), probeText(p.Canary), sinceText(p.SecondsSinceCanarySuccess))
 		if p.ConsecutiveFreshFailures > 0 {
 			fmt.Fprintf(w, "            %d consecutive fresh failures (alert at %d)\n", p.ConsecutiveFreshFailures, p.FailureThreshold)
@@ -767,12 +773,12 @@ func renderNewSections(w io.Writer, s Status) {
 	// Two lines: the canary as it is now, then the dated cross-restart observation.
 	switch c := p.CanaryStream; {
 	case c == nil:
-		fmt.Fprintln(w, "canary      now: none opened yet (the daemon opens one at its first probe cycle)")
+		fmt.Fprintf(w, "%snow: none opened yet (the daemon opens one at its first probe cycle)\n", statusField(color, "canary"))
 	case c.ClosedAt != 0:
-		fmt.Fprintf(w, "canary      now: none open (stream #%d closed %s); the daemon opens a new one at its next probe cycle\n",
+		fmt.Fprintf(w, "%snow: none open (stream #%d closed %s); the daemon opens a new one at its next probe cycle\n", statusField(color, "canary"),
 			c.ID, format.LocalTime(c.ClosedAt))
 	default:
-		fmt.Fprintf(w, "canary      now: stream #%d open since %s under fseventsd pid %d (%s)\n", c.ID, format.LocalTime(c.OpenedAt), c.FseventsdPID, c.Reason)
+		fmt.Fprintf(w, "%snow: stream #%d open since %s under fseventsd pid %d (%s)\n", statusField(color, "canary"), c.ID, format.LocalTime(c.OpenedAt), c.FseventsdPID, c.Reason)
 	}
 	fmt.Fprintf(w, "            across: %s\n", p.CanaryAcrossRestartText)
 
@@ -785,7 +791,7 @@ func renderNewSections(w io.Writer, s Status) {
 		autoText = fmt.Sprintf("enabled (memory>=%s, table_too_large=%v, probe_failures=%v, min interval %s)", format.HumanBytes(a.MemoryBytes),
 			a.OnTableTooLarge, a.OnProbeFailures, format.HumanDuration(time.Duration(a.MinIntervalSeconds)*time.Second))
 	}
-	fmt.Fprintf(w, "auto        helper installed: %s; auto-restart: %s", helperText, autoText)
+	fmt.Fprintf(w, "%shelper installed: %s; auto-restart: %s", statusField(color, "auto"), helperText, autoText)
 	if a.LastAutoRestartAt != "" {
 		fmt.Fprintf(w, "; last %s (%s)", shortTime(a.LastAutoRestartAt), a.LastAutoReason)
 	}
@@ -797,12 +803,88 @@ func renderNewSections(w io.Writer, s Status) {
 	c := s.Churn
 	switch {
 	case !c.Enabled:
-		fmt.Fprintln(w, "churn       disabled (churn.enabled is false)")
+		fmt.Fprintf(w, "%sdisabled (churn.enabled is false)\n", statusField(color, "churn"))
 	case c.Bucket == "":
-		fmt.Fprintln(w, "churn       no new paths recorded in the last hour")
+		fmt.Fprintf(w, "%sno new paths recorded in the last hour\n", statusField(color, "churn"))
 	default:
-		fmt.Fprintf(w, "churn       top source last hour: %s (%d of %d new paths; see `stalewatch churn`)\n", format.ShortPath(c.Bucket), c.Created, c.TotalCreated)
+		fmt.Fprintf(w, "%stop source last hour: %s (%d of %d new paths; see `stalewatch churn`)\n", statusField(color, "churn"), format.ShortPath(c.Bucket), c.Created, c.TotalCreated)
 	}
+}
+
+// statusFieldWidth is the column the status values start at.
+const statusFieldWidth = 12
+
+// statusField returns a status field name padded to statusFieldWidth, with
+// only the name (not the padding) dimmed so alignment is unchanged.
+func statusField(color bool, name string) string {
+	pad := statusFieldWidth - len(name)
+	if pad < 1 {
+		pad = 1
+	}
+	return format.Dim(color, name) + strings.Repeat(" ", pad)
+}
+
+// alertValue prints an alert flag as true/false, true in red.
+func alertValue(color bool, on bool) string {
+	if on {
+		return format.Red(color, "true")
+	}
+	return "false"
+}
+
+// paintStatusVerdict colours the overall verdict: ok green, possibly_stale
+// yellow, alert and error red.
+func paintStatusVerdict(color bool, verdict string) string {
+	switch verdict {
+	case "ok":
+		return format.Green(color, verdict)
+	case "possibly_stale":
+		return format.Yellow(color, verdict)
+	case "alert", "error":
+		return format.Red(color, verdict)
+	}
+	return verdict
+}
+
+// labelVerdicts lists the verdicts whose labels paintLabels colours inside
+// free text, longest label first so "expected deaf" is matched before a
+// shorter label could match inside it.
+var labelVerdicts = []evidence.Verdict{evidence.ConfirmedDeaf, evidence.ExpectedDeaf, evidence.Survives,
+	evidence.NoWatcher, evidence.Unknown, evidence.Alive}
+
+// paintLabels colours every verdict label found in text (the status --pid
+// explanation, built plain because it also goes into --json). Labels are
+// replaced in one left-to-right pass so an inserted escape code is never
+// matched again, and only as whole words ("keepalived" is left alone).
+// Returns text unchanged when color is off.
+func paintLabels(color bool, text string) string {
+	if !color {
+		return text
+	}
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		matched := false
+		for _, v := range labelVerdicts {
+			label := v.Label()
+			end := i + len(label)
+			if strings.HasPrefix(text[i:], label) && (i == 0 || !isWordByte(text[i-1])) && (end == len(text) || !isWordByte(text[end])) {
+				out.WriteString(paintVerdict(true, v, label))
+				i += len(label)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			out.WriteByte(text[i])
+			i++
+		}
+	}
+	return out.String()
+}
+
+// isWordByte reports whether b is part of a word (letter, digit, underscore).
+func isWordByte(b byte) bool {
+	return b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 func probeText(p *StatusProbe) string {

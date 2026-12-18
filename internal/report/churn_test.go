@@ -185,7 +185,7 @@ func TestStatusChurnAndPending(t *testing.T) {
 		t.Errorf("pending = %+v", s.AutoRestart)
 	}
 	var buf bytes.Buffer
-	RenderStatus(&buf, s)
+	RenderStatus(&buf, s, false)
 	for _, want := range []string{"churn       top source last hour: /w/app (1051 of 1101 new paths", "PENDING since", "deferred while busy: vitest"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("status missing %q:\n%s", want, buf.String())
@@ -196,7 +196,7 @@ func TestStatusChurnAndPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	buf.Reset()
-	RenderHistory(&buf, h)
+	RenderHistory(&buf, h, false)
 	if h.PendingAutoRestart == nil || !strings.Contains(buf.String(), "PENDING automatic restart") {
 		t.Errorf("history pending missing: %+v", h.PendingAutoRestart)
 	}

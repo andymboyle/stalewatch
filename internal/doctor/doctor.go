@@ -459,10 +459,12 @@ func checkClaude(env Env) Check {
 }
 
 // Render prints the report as aligned text.
-func Render(w io.Writer, r Report) {
+func Render(w io.Writer, r Report, color bool) {
 	fmt.Fprintf(w, "stalewatch doctor (%s)\n\n", r.Version)
 	for _, c := range r.Checks {
-		fmt.Fprintf(w, "%-4s  %-16s %s\n", c.Status, c.Name, c.Detail)
+		// Pad the status to its column first, then colour it, so the escape
+		// codes do not count toward the width.
+		fmt.Fprintf(w, "%s  %-16s %s\n", paintStatus(color, c.Status, fmt.Sprintf("%-4s", c.Status)), c.Name, c.Detail)
 		if c.Fix != "" && c.Status != Pass {
 			fmt.Fprintf(w, "      %-16s fix: %s\n", "", c.Fix)
 		}
@@ -477,4 +479,18 @@ func Render(w io.Writer, r Report) {
 		}
 	}
 	fmt.Fprintf(w, "\n%d failed, %d warnings (exit %d)\n", fails, warns, r.ExitCode)
+}
+
+// paintStatus colours padded, the already-padded text of a check status:
+// pass green, warn yellow, fail red.
+func paintStatus(color bool, status, padded string) string {
+	switch status {
+	case Pass:
+		return format.Green(color, padded)
+	case Warn:
+		return format.Yellow(color, padded)
+	case Fail:
+		return format.Red(color, padded)
+	}
+	return padded
 }

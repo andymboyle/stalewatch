@@ -54,10 +54,37 @@ func (c *VerdictCounts) add(v evidence.Verdict) {
 // Stale is how many count as stale (confirmed plus expected deaf).
 func (c VerdictCounts) Stale() int { return c.ConfirmedDeaf + c.ExpectedDeaf }
 
-// Text renders the counts as "N confirmed deaf, N expected deaf, ...".
-func (c VerdictCounts) Text() string {
-	return fmt.Sprintf("%d confirmed deaf, %d expected deaf, %d alive, %d no watcher, %d unknown, %d expected fine",
-		c.ConfirmedDeaf, c.ExpectedDeaf, c.Alive, c.NoWatcher, c.Unknown, c.Survives)
+// Text renders the counts as "N confirmed deaf, N expected deaf, ...", plain
+// (it is also used inside status reasons, which go into --json).
+func (c VerdictCounts) Text() string { return c.Render(false) }
+
+// Render is Text with each label coloured by paintVerdict when color is on
+// (the counts stay uncoloured).
+func (c VerdictCounts) Render(color bool) string {
+	return fmt.Sprintf("%d %s, %d %s, %d %s, %d %s, %d %s, %d %s",
+		c.ConfirmedDeaf, paintVerdict(color, evidence.ConfirmedDeaf, evidence.ConfirmedDeaf.Label()),
+		c.ExpectedDeaf, paintVerdict(color, evidence.ExpectedDeaf, evidence.ExpectedDeaf.Label()),
+		c.Alive, paintVerdict(color, evidence.Alive, evidence.Alive.Label()),
+		c.NoWatcher, paintVerdict(color, evidence.NoWatcher, evidence.NoWatcher.Label()),
+		c.Unknown, paintVerdict(color, evidence.Unknown, evidence.Unknown.Label()),
+		c.Survives, paintVerdict(color, evidence.Survives, evidence.Survives.Label()))
+}
+
+// paintVerdict colours text that names verdict v: confirmed deaf red, expected
+// deaf yellow, alive and expected fine green, no watcher and unknown dim.
+// Anything else (started after restart) stays plain.
+func paintVerdict(color bool, v evidence.Verdict, text string) string {
+	switch v {
+	case evidence.ConfirmedDeaf:
+		return format.Red(color, text)
+	case evidence.ExpectedDeaf:
+		return format.Yellow(color, text)
+	case evidence.Alive, evidence.Survives:
+		return format.Green(color, text)
+	case evidence.NoWatcher, evidence.Unknown:
+		return format.Dim(color, text)
+	}
+	return text
 }
 
 // StaleReport is the `stalewatch stale` result and its JSON shape.
@@ -139,15 +166,16 @@ func GroupByVerdict(list []TrackedProcess) []Group {
 }
 
 // RenderStale prints the counts, the grouped list and, once per runtime, the
-// evidence behind its expectation.
-func RenderStale(w io.Writer, r StaleReport) {
+// evidence behind its expectation. color turns on the verdict-label colours
+// (format.ColorEnabled decides it in cmd/stalewatch).
+func RenderStale(w io.Writer, r StaleReport, color bool) {
 	fmt.Fprintf(w, "fseventsd pid %d started %s. %d tracked processes started before it, %d count as stale: %s.\n",
-		r.FseventsdPID, shortTime(r.FseventsdStartedAt), r.Count, r.StaleCount, r.Verdicts.Text())
+		r.FseventsdPID, shortTime(r.FseventsdStartedAt), r.Count, r.StaleCount, r.Verdicts.Render(color))
 	if r.Count == 0 {
 		return
 	}
 	fmt.Fprintf(w, "hint: %s\n", r.Hint)
-	RenderGroups(w, r.Groups)
+	RenderGroups(w, r.Groups, color)
 	fmt.Fprintln(w, "\nevidence by runtime:")
 	// One line per runtime and expectation: a runtime can carry two (a Go binary
 	// that uses FSEvents is unknown, other Go binaries survive).
@@ -166,8 +194,9 @@ func RenderStale(w io.Writer, r StaleReport) {
 
 // RenderGroups prints process groups; shared by `stalewatch stale` and `stalewatch restart`.
 // Each process line shows its expectation and runtime; the lines under it say how
-// the runtime was detected and what the verdict rests on.
-func RenderGroups(w io.Writer, groups []Group) {
+// the runtime was detected and what the verdict rests on. color colours the
+// bracketed verdict header ("[confirmed deaf]"); restart passes false.
+func RenderGroups(w io.Writer, groups []Group, color bool) {
 	for _, g := range groups {
 		wt := g.Worktree
 		if wt == "" {
@@ -176,7 +205,8 @@ func RenderGroups(w io.Writer, groups []Group) {
 			wt = format.ShortPath(wt)
 		}
 		if g.Verdict != "" {
-			fmt.Fprintf(w, "\n[%s] [tty %s] %s\n", evidence.Verdict(g.Verdict).Label(), g.TTY, wt)
+			v := evidence.Verdict(g.Verdict)
+			fmt.Fprintf(w, "\n%s [tty %s] %s\n", paintVerdict(color, v, "["+v.Label()+"]"), g.TTY, wt)
 		} else {
 			fmt.Fprintf(w, "\n[tty %s] %s\n", g.TTY, wt)
 		}

@@ -91,8 +91,8 @@ func BuildHistory(st *store.Store, live Live, windowHours int) (HistoryReport, e
 	return r, nil
 }
 
-// RenderHistory prints the three sections.
-func RenderHistory(w io.Writer, r HistoryReport) {
+// RenderHistory prints the three sections. color makes the word RESTART yellow.
+func RenderHistory(w io.Writer, r HistoryReport, color bool) {
 	if p := r.PendingAutoRestart; p != nil {
 		fmt.Fprintf(w, "PENDING automatic restart since %s (%s), deferred while busy: %s\n\n", shortTime(p.Since), p.Trigger, p.Busy)
 	}
@@ -100,7 +100,7 @@ func RenderHistory(w io.Writer, r HistoryReport) {
 	for _, i := range r.Instances {
 		kind := "first seen (cause unknown)"
 		if i.IsRestart {
-			kind = "RESTART, source " + i.RestartSource
+			kind = format.Yellow(color, "RESTART") + ", source " + i.RestartSource
 			if i.RestartReason != "" {
 				kind += ": " + i.RestartReason
 			}

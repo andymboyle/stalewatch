@@ -64,7 +64,7 @@ func TestRenderCanaryLines(t *testing.T) {
 	for _, c := range cases {
 		s := Status{Probes: StatusProbes{CanaryStream: c.stream, CanaryAcrossRestartText: "OBSERVATION"}}
 		var buf strings.Builder
-		renderNewSections(&buf, s)
+		renderNewSections(&buf, s, false)
 		out := buf.String()
 		if !strings.Contains(out, c.want) {
 			t.Errorf("%s: missing %q in:\n%s", c.name, c.want, out)

@@ -30,6 +30,7 @@ import (
 
 	"github.com/andymboyle/stalewatch/internal/classify"
 	"github.com/andymboyle/stalewatch/internal/config"
+	"github.com/andymboyle/stalewatch/internal/format"
 	"github.com/andymboyle/stalewatch/internal/session"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
@@ -159,11 +160,11 @@ func Render(f session.Facts, color bool) string {
 	return "fsev " + CompactBytes(f.FootprintBytes) + " " + strings.Join(states, " ") + suffix
 }
 
+// paint colours a non-ok state yellow. Claude Code runs the status line without
+// a terminal, so the caller decides colour from NO_COLOR alone (not
+// format.ColorEnabled, which would see no terminal and turn it off).
 func paint(word string, color bool) string {
-	if !color {
-		return word
-	}
-	return "\x1b[33m" + word + "\x1b[0m"
+	return format.Yellow(color, word)
 }
 
 // CompactBytes formats binary units without a space: "812B", "5.1MB", "312MB",

@@ -131,3 +131,34 @@ func TestHistoryWithoutDatabaseFailsAsJSON(t *testing.T) {
 		t.Fatalf("code %d, got %+v", code, res)
 	}
 }
+
+// TestColourControl: doctor (which runs without a database) prints no escape
+// codes by default in tests (stdout is a pipe), colours with CLICOLOR_FORCE=1,
+// stays plain when NO_COLOR is also set (NO_COLOR wins), and --json never
+// carries colour.
+func TestColourControl(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	os.Unsetenv("NO_COLOR")
+	t.Setenv("CLICOLOR_FORCE", "")
+	os.Unsetenv("CLICOLOR_FORCE")
+	_, out, _ := runCaptured(t, t.TempDir(), "doctor")
+	if strings.Contains(out, "\x1b[") {
+		t.Fatalf("default output has escape codes:\n%q", out)
+	}
+
+	t.Setenv("CLICOLOR_FORCE", "1")
+	_, out, _ = runCaptured(t, t.TempDir(), "doctor")
+	if !strings.Contains(out, "\x1b[31mfail\x1b[0m  ") {
+		t.Fatalf("forced output lacks a red fail:\n%q", out)
+	}
+	_, out, _ = runCaptured(t, t.TempDir(), "doctor", "--json")
+	if strings.Contains(out, "\x1b[") {
+		t.Fatalf("--json has escape codes:\n%q", out)
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	_, out, _ = runCaptured(t, t.TempDir(), "doctor")
+	if strings.Contains(out, "\x1b[") {
+		t.Fatalf("NO_COLOR did not win over CLICOLOR_FORCE:\n%q", out)
+	}
+}
