@@ -8,6 +8,7 @@ Command Line Tools, because the delivery probe uses CoreServices through cgo.
 ```
 make            # ./bin/stalewatch
 make check      # gofmt check, go vet, go test ./...
+make lint       # golangci-lint v2.16+ (CI runs it too)
 make universal  # ./dist/stalewatch, arm64 + x86_64 via lipo
 ```
 

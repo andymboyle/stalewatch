@@ -1,0 +1,26 @@
+# golangci-lint v2 configuration: the default linter set (errcheck, govet,
+# ineffassign, staticcheck, unused) with a few narrow exclusions. Run: make lint.
+version: "2"
+
+linters:
+  settings:
+    errcheck:
+      exclude-functions:
+        # Terminal and report output: a failed write to stdout/stderr has no
+        # better destination to report to.
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        # Deferred cleanup in the store: every query loop checks rows.Err(), and
+        # Rollback after a successful Commit returns sql.ErrTxDone by design.
+        - (*database/sql.Rows).Close
+        - (*database/sql.Tx).Rollback
+  exclusions:
+    rules:
+      # Closing fixtures (stores, pipes, files) in tests is cleanup only.
+      - path: _test\.go
+        linters: [errcheck]
+        text: "`[\\w.]+\\.Close` is not checked"
+      # De Morgan rewrites read worse here: the negated form states the rule.
+      - linters: [staticcheck]
+        text: "QF1001:"

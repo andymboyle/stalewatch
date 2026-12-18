@@ -14,5 +14,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check
+      # golangci-lint v2.16.0 release binary (built with a Go newer than go.mod's);
+      # settings come from .golangci.yml.
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
       - run: make build && ./bin/stalewatch version
       - run: make universal

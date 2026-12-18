@@ -5,6 +5,7 @@
 #   make            build ./bin/stalewatch for this Mac
 #   make test       go test ./...
 #   make check      fmt-check + vet + test (what CI runs)
+#   make lint       golangci-lint run ./... (CI runs it too; config in .golangci.yml)
 #   make universal  ./dist/stalewatch, one arm64+amd64 binary (lipo)
 #   make dist       universal binary + tarball + checksum in ./dist
 #
@@ -23,7 +24,7 @@ LDFLAGS  := -s -w -X $(PKG)/internal/version.Version=$(VERSION) -X $(PKG)/intern
 MACOSX_DEPLOYMENT_TARGET := 14.0
 export MACOSX_DEPLOYMENT_TARGET
 
-.PHONY: all build test vet fmt-check check universal dist clean
+.PHONY: all build test vet lint fmt-check check universal dist clean
 
 all: build
 
@@ -35,6 +36,11 @@ test:
 
 vet:
 	$(GO) vet ./...
+
+# Needs golangci-lint v2.16 or newer on PATH (override with GOLANGCI_LINT=...).
+GOLANGCI_LINT ?= golangci-lint
+lint:
+	$(GOLANGCI_LINT) run ./...
 
 fmt-check:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
