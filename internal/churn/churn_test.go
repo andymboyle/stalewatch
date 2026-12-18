@@ -113,8 +113,11 @@ func TestCountsPerFlagAndNewWorktree(t *testing.T) {
 	if src != (Counts{Modified: 1}) {
 		t.Errorf("src counts = %+v", src)
 	}
-	if iv.MustScan != 1 || !iv.Overflowed {
-		t.Errorf("must-scan %d overflowed %v, want 1 true (FSEvents dropped detail => lower bound)", iv.MustScan, iv.Overflowed)
+	if iv.MustScan != 1 || !iv.LowerBound {
+		t.Errorf("must-scan %d lower bound %v, want 1 true (FSEvents dropped detail => lower bound)", iv.MustScan, iv.LowerBound)
+	}
+	if iv.Created != 4 || iv.Truncated {
+		t.Errorf("created %d truncated %v, want 4 false", iv.Created, iv.Truncated)
 	}
 	if iv.Start != time.Unix(1000, 0) || iv.End != time.Unix(1300, 0) {
 		t.Errorf("interval %v..%v", iv.Start, iv.End)
@@ -130,38 +133,91 @@ func TestFlushResets(t *testing.T) {
 	a.Add(Event{Path: "/home/u/a/f", Flags: FlagItemCreated})
 	a.NoteDropped(5)
 	first := a.Flush(time.Unix(1300, 0))
-	if first.QueueDropped != 5 || !first.Overflowed {
+	if first.QueueDropped != 5 || !first.LowerBound {
 		t.Fatalf("first = %+v", first)
 	}
 	second := a.Flush(time.Unix(1600, 0))
-	if second.Events != 0 || len(second.Rows) != 0 || second.Overflowed || second.Start != time.Unix(1300, 0) {
+	if second.Events != 0 || second.Created != 0 || len(second.Rows) != 0 || second.LowerBound || second.Start != time.Unix(1300, 0) {
 		t.Fatalf("second = %+v", second)
 	}
 }
 
-func TestKeyCapOverflow(t *testing.T) {
+// TestKeyCapFoldsIntoOther fills the per-directory map: keys past the cap go to
+// the "(other)" bucket, the interval is truncated but not a lower bound, and
+// the separate total stays exact.
+func TestKeyCapFoldsIntoOther(t *testing.T) {
 	a := newTestAgg(&fakeWorktrees{}, 3)
 	for _, d := range []string{"a", "b", "c", "d", "e"} {
 		a.Add(Event{Path: "/home/u/" + d + "/f", Flags: FlagItemCreated})
 		a.Add(Event{Path: "/home/u/" + d + "/g", Flags: FlagItemCreated})
 	}
+	// An existing key keeps counting after the cap.
+	a.Add(Event{Path: "/home/u/a/h", Flags: FlagItemCreated})
 	iv := a.Flush(time.Unix(2000, 0))
-	if !iv.Overflowed {
-		t.Fatal("want overflowed")
+	if !iv.Truncated || iv.LowerBound {
+		t.Fatalf("truncated %v lower bound %v, want true false (attribution truncated, no event lost)", iv.Truncated, iv.LowerBound)
 	}
 	if len(iv.Rows) != 4 {
-		t.Fatalf("rows = %+v, want 3 buckets + overflow", iv.Rows)
+		t.Fatalf("rows = %+v, want 3 buckets + (other)", iv.Rows)
 	}
-	var total int64
-	var overflow int64
+	var sum, other int64
 	for _, r := range iv.Rows {
-		total += r.Created
-		if r.Bucket == OverflowBucket {
-			overflow = r.Created
+		sum += r.Created
+		if r.Bucket == OtherBucket {
+			other = r.Created
 		}
 	}
-	if total != 10 || overflow != 4 {
-		t.Errorf("total %d overflow %d, want 10 and 4 (no event lost, extra keys pooled)", total, overflow)
+	if iv.Created != 11 || sum != 11 || other != 4 {
+		t.Errorf("total %d row sum %d other %d, want 11, 11 and 4", iv.Created, sum, other)
+	}
+	if !IsCatchAllBucket(OtherBucket) || !IsCatchAllBucket(LegacyOverflowBucket) || IsCatchAllBucket("/home/u/a") {
+		t.Error("IsCatchAllBucket")
+	}
+}
+
+// TestLossFlagsScope checks which must-scan/dropped events make the interval a
+// lower bound: only those whose path covers the watched, non-excluded tree.
+func TestLossFlagsScope(t *testing.T) {
+	cases := []struct {
+		name       string
+		ev         Event
+		lowerBound bool
+		user       int64
+		kernel     int64
+	}{
+		{"must-scan under a root", Event{"/home/u/code/app/node_modules", FlagMustScanSubDirs}, true, 0, 0},
+		{"must-scan at a root", Event{"/home/u", FlagMustScanSubDirs}, true, 0, 0},
+		{"kernel drop at / covers every root", Event{"/", FlagMustScanSubDirs | FlagKernelDropped}, true, 0, 1},
+		{"user drop at a root's parent", Event{"/home", FlagMustScanSubDirs | FlagUserDropped}, true, 1, 0},
+		{"must-scan inside an excluded path", Event{"/home/u/Library/Caches", FlagMustScanSubDirs}, false, 0, 0},
+		{"must-scan at the excluded path itself", Event{"/home/u/Library", FlagMustScanSubDirs}, false, 0, 0},
+		{"kernel drop outside every root", Event{"/opt/other", FlagMustScanSubDirs | FlagKernelDropped}, false, 0, 1},
+	}
+	for _, c := range cases {
+		a := newTestAgg(&fakeWorktrees{}, 100)
+		a.Add(Event{Path: "/home/u/code/app/x", Flags: FlagItemCreated})
+		a.Add(c.ev)
+		iv := a.Flush(time.Unix(2000, 0))
+		if iv.LowerBound != c.lowerBound || iv.UserDropped != c.user || iv.KernelDropped != c.kernel {
+			t.Errorf("%s: lower bound %v user %d kernel %d, want %v %d %d", c.name, iv.LowerBound, iv.UserDropped, iv.KernelDropped, c.lowerBound, c.user, c.kernel)
+		}
+		if c.lowerBound && (iv.MustScan != 1 || iv.MustScanIgnored != 0 || len(iv.LossPaths) != 1 || iv.LossPaths[0] != c.ev.Path) {
+			t.Errorf("%s: must-scan %d ignored %d paths %v", c.name, iv.MustScan, iv.MustScanIgnored, iv.LossPaths)
+		}
+		if !c.lowerBound && (iv.MustScan != 0 || iv.MustScanIgnored != 1 || len(iv.LossPaths) != 0) {
+			t.Errorf("%s: must-scan %d ignored %d paths %v", c.name, iv.MustScan, iv.MustScanIgnored, iv.LossPaths)
+		}
+		if iv.Created != 1 {
+			t.Errorf("%s: created %d, want 1", c.name, iv.Created)
+		}
+	}
+	// Example paths are capped.
+	a := newTestAgg(&fakeWorktrees{}, 100)
+	for i := 0; i < 10; i++ {
+		a.Add(Event{Path: "/home/u/d", Flags: FlagMustScanSubDirs})
+	}
+	if iv := a.Flush(time.Unix(2000, 0)); iv.MustScan != 10 || len(iv.LossPaths) != maxLossPaths {
+		t.Errorf("must-scan %d paths %d, want 10 and %d", iv.MustScan, len(iv.LossPaths), maxLossPaths)
 	}
 }
 

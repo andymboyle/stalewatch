@@ -13,17 +13,31 @@ import (
 
 const recoverySchema = `
 -- One row per churn interval (default 5 minutes) of the daemon's churn stream.
--- overflowed=1 means the interval's counts are a lower bound (queue full, the
--- distinct-key cap was hit, or FSEvents flagged dropped/must-rescan events).
+-- overflowed=1 means the interval's counts are a lower bound: events were lost
+-- (queue full, or FSEvents flagged must-scan/dropped events covering the
+-- watched tree). Rows written before the created column existed also set it
+-- when the distinct-key cap was hit (their totals were exact then too).
+-- created is the exact total of new paths, counted apart from churn_rows; -1
+-- on rows from older versions (readers then sum churn_rows). truncated=1 means
+-- the distinct-key cap was hit and new keys went to the "(other)" bucket
+-- (attribution coarser, totals exact). must_scan counts in-scope loss-flagged
+-- events; must_scan_ignored those inside excluded paths; user_dropped and
+-- kernel_dropped the events carrying those FSEvents flags. The three are -1 on
+-- rows from older versions (not recorded).
 CREATE TABLE IF NOT EXISTS churn_intervals (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  started_at    INTEGER NOT NULL,
-  ended_at      INTEGER NOT NULL,
-  events        INTEGER NOT NULL,
-  excluded      INTEGER NOT NULL,
-  must_scan     INTEGER NOT NULL,
-  queue_dropped INTEGER NOT NULL,
-  overflowed    INTEGER NOT NULL
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_at        INTEGER NOT NULL,
+  ended_at          INTEGER NOT NULL,
+  events            INTEGER NOT NULL,
+  excluded          INTEGER NOT NULL,
+  must_scan         INTEGER NOT NULL,
+  queue_dropped     INTEGER NOT NULL,
+  overflowed        INTEGER NOT NULL,
+  created           INTEGER NOT NULL DEFAULT -1,
+  truncated         INTEGER NOT NULL DEFAULT 0,
+  must_scan_ignored INTEGER NOT NULL DEFAULT -1,
+  user_dropped      INTEGER NOT NULL DEFAULT -1,
+  kernel_dropped    INTEGER NOT NULL DEFAULT -1
 );
 CREATE INDEX IF NOT EXISTS churn_intervals_by_time ON churn_intervals(started_at);
 -- Per-interval counts per (bucket, subtree). bucket is a git worktree root or a
@@ -84,15 +98,23 @@ const (
 
 // ---------- churn ----------
 
-// ChurnInterval is a row of churn_intervals.
+// ChurnInterval is a row of churn_intervals. Overflowed means the counts are a
+// lower bound (the column keeps its original name). Created is the exact total
+// of new paths; the daemon always sets it, and it should equal the sum of the
+// rows' Created.
 type ChurnInterval struct {
-	StartedAt    int64
-	EndedAt      int64
-	Events       int64
-	Excluded     int64
-	MustScan     int64
-	QueueDropped int64
-	Overflowed   bool
+	StartedAt       int64
+	EndedAt         int64
+	Events          int64
+	Excluded        int64
+	MustScan        int64
+	QueueDropped    int64
+	Overflowed      bool
+	Created         int64
+	Truncated       bool
+	MustScanIgnored int64
+	UserDropped     int64
+	KernelDropped   int64
 }
 
 // ChurnRow is a row of churn_rows.
@@ -114,8 +136,10 @@ func (s *Store) InsertChurnInterval(iv ChurnInterval, rows []ChurnRow) error {
 		return fmt.Errorf("begin churn interval: %w", err)
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT INTO churn_intervals(started_at, ended_at, events, excluded, must_scan, queue_dropped, overflowed) VALUES(?, ?, ?, ?, ?, ?, ?)`,
-		iv.StartedAt, iv.EndedAt, iv.Events, iv.Excluded, iv.MustScan, iv.QueueDropped, boolInt(iv.Overflowed))
+	res, err := tx.Exec(`INSERT INTO churn_intervals(started_at, ended_at, events, excluded, must_scan, queue_dropped, overflowed,
+  created, truncated, must_scan_ignored, user_dropped, kernel_dropped) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		iv.StartedAt, iv.EndedAt, iv.Events, iv.Excluded, iv.MustScan, iv.QueueDropped, boolInt(iv.Overflowed),
+		iv.Created, boolInt(iv.Truncated), iv.MustScanIgnored, iv.UserDropped, iv.KernelDropped)
 	if err != nil {
 		return fmt.Errorf("insert churn interval: %w", err)
 	}
@@ -141,26 +165,66 @@ func (s *Store) InsertChurnGap(startedAt, endedAt int64, reason string) error {
 }
 
 // ChurnSummary is the whole-stream view of intervals in a window.
+// OverflowedIntervals counts intervals whose counts are a lower bound.
+// TruncatedIntervals counts intervals whose attribution was folded into
+// "(other)" (totals exact). The ignored/user/kernel sums cover only intervals
+// that recorded them (written by this version or later).
 type ChurnSummary struct {
 	Intervals           int   `json:"intervals"`
 	OverflowedIntervals int   `json:"overflowed_intervals"`
+	TruncatedIntervals  int   `json:"truncated_intervals"`
 	CoveredSeconds      int64 `json:"covered_seconds"`
 	FirstAt             int64 `json:"first_interval_start_unix"`
 	LastAt              int64 `json:"last_interval_end_unix"`
 	Events              int64 `json:"events"`
 	Excluded            int64 `json:"excluded_events"`
 	MustScan            int64 `json:"must_scan_events"`
+	MustScanIgnored     int64 `json:"must_scan_ignored_events"`
+	UserDropped         int64 `json:"user_dropped_events"`
+	KernelDropped       int64 `json:"kernel_dropped_events"`
 	QueueDropped        int64 `json:"queue_dropped_events"`
+}
+
+// churnLossColumns are the churn_intervals columns added together with the
+// exact created total. A reader may open a database the daemon has not
+// migrated yet; then they are read as their defaults instead.
+var churnLossColumns = []string{"created", "truncated", "must_scan_ignored", "user_dropped", "kernel_dropped"}
+
+// churnColumnExprs maps each churnLossColumns name to itself when the database
+// has the columns, else to its default literal.
+func (s *Store) churnColumnExprs() (map[string]string, error) {
+	ok, err := hasColumn(s.DB, "churn_intervals", "created")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, c := range churnLossColumns {
+		out[c] = c
+		if !ok {
+			out[c] = "-1"
+			if c == "truncated" {
+				out[c] = "0"
+			}
+		}
+	}
+	return out, nil
 }
 
 // ChurnSummarySince sums interval headers starting at or after since.
 func (s *Store) ChurnSummarySince(since int64) (ChurnSummary, error) {
 	var c ChurnSummary
 	var first, last sql.NullInt64
-	err := s.DB.QueryRow(`SELECT COUNT(*), COALESCE(SUM(overflowed), 0), COALESCE(SUM(ended_at - started_at), 0), MIN(started_at), MAX(ended_at),
-COALESCE(SUM(events), 0), COALESCE(SUM(excluded), 0), COALESCE(SUM(must_scan), 0), COALESCE(SUM(queue_dropped), 0)
+	col, err := s.churnColumnExprs()
+	if err != nil {
+		return c, err
+	}
+	err = s.DB.QueryRow(`SELECT COUNT(*), COALESCE(SUM(overflowed), 0), COALESCE(SUM(`+col["truncated"]+`), 0), COALESCE(SUM(ended_at - started_at), 0), MIN(started_at), MAX(ended_at),
+COALESCE(SUM(events), 0), COALESCE(SUM(excluded), 0), COALESCE(SUM(must_scan), 0),
+COALESCE(SUM(MAX(`+col["must_scan_ignored"]+`, 0)), 0), COALESCE(SUM(MAX(`+col["user_dropped"]+`, 0)), 0), COALESCE(SUM(MAX(`+col["kernel_dropped"]+`, 0)), 0),
+COALESCE(SUM(queue_dropped), 0)
 FROM churn_intervals WHERE started_at >= ?`, since).
-		Scan(&c.Intervals, &c.OverflowedIntervals, &c.CoveredSeconds, &first, &last, &c.Events, &c.Excluded, &c.MustScan, &c.QueueDropped)
+		Scan(&c.Intervals, &c.OverflowedIntervals, &c.TruncatedIntervals, &c.CoveredSeconds, &first, &last, &c.Events, &c.Excluded, &c.MustScan,
+			&c.MustScanIgnored, &c.UserDropped, &c.KernelDropped, &c.QueueDropped)
 	if err != nil {
 		return c, fmt.Errorf("churn summary: %w", err)
 	}

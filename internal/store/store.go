@@ -208,6 +208,11 @@ func OpenWriter(path string) (*Store, error) {
 var requiredColumns = [][3]string{
 	{"instances", "restart_reason", "TEXT NOT NULL DEFAULT ''"},
 	{"client_dumps", "num_clients", "INTEGER NOT NULL DEFAULT -1"},
+	{"churn_intervals", "created", "INTEGER NOT NULL DEFAULT -1"},
+	{"churn_intervals", "truncated", "INTEGER NOT NULL DEFAULT 0"},
+	{"churn_intervals", "must_scan_ignored", "INTEGER NOT NULL DEFAULT -1"},
+	{"churn_intervals", "user_dropped", "INTEGER NOT NULL DEFAULT -1"},
+	{"churn_intervals", "kernel_dropped", "INTEGER NOT NULL DEFAULT -1"},
 }
 
 // migrate upgrades databases created by earlier versions. Each step is

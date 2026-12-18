@@ -333,7 +333,7 @@ func TestBuildFromStore(t *testing.T) {
 	}
 	for k := int64(0); k < 12; k++ {
 		rows := []store.ChurnRow{{Bucket: "/w/a", Created: 100}, {Bucket: "/w/b", Subtree: "node_modules", Created: 20}}
-		if err := st.InsertChurnInterval(store.ChurnInterval{StartedAt: t0 + k*300, EndedAt: t0 + (k+1)*300}, rows); err != nil {
+		if err := st.InsertChurnInterval(store.ChurnInterval{StartedAt: t0 + k*300, EndedAt: t0 + (k+1)*300, Created: 120}, rows); err != nil {
 			t.Fatal(err)
 		}
 	}

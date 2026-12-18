@@ -5,8 +5,8 @@
 //
 // The callback must stay cheap: if it blocked, fseventsd would buffer events for
 // this client, growing the very daemon stalewatch is trying to keep small. So a
-// full channel drops the event and counts the drop (the interval is then marked
-// overflowed, its counts a lower bound) rather than waiting.
+// full channel drops the event and counts the drop (the interval's counts are
+// then marked a lower bound) rather than waiting.
 //
 // Scheduling and fseventsd restarts: this stream lives for the whole life of the
 // daemon, the kind of stream that can go deaf when fseventsd restarts (alive, no

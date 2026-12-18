@@ -35,11 +35,12 @@ type Churn struct {
 	// IntervalSeconds is how often in-memory counts are flushed as one row set.
 	IntervalSeconds int `json:"interval_seconds"`
 	// MaxBuckets caps distinct (bucket, subtree) keys per interval; once reached,
-	// new keys are counted under "(overflow)" and the interval is marked overflowed.
+	// new keys are counted under "(other)" and the interval is marked truncated.
+	// Totals stay exact; only attribution is coarser.
 	MaxBuckets int `json:"max_buckets"`
 	// QueueSize is the number of events buffered between the FSEvents callback and
 	// the aggregator. When full, events are dropped and counted, and the interval
-	// is marked overflowed (counts are then a lower bound).
+	// is marked a lower bound (stored as overflowed).
 	QueueSize int `json:"queue_size"`
 	// LatencySeconds is the FSEvents coalescing latency: larger batches, fewer
 	// wakeups. Events are still per file.

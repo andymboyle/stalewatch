@@ -1,7 +1,8 @@
 // churn.go implements `stalewatch churn`: which directories created the most new
 // paths in a window (the leading suspect for fseventsd's memory growth), with a
 // per-bucket breakdown by heavy subtree, the system-wide total, coverage (gaps,
-// overflowed intervals), and fseventsd's memory and string_table_count change
+// lower-bound intervals where events were lost, truncated intervals whose
+// attribution was folded into the "(other)" bucket), and fseventsd's memory and string_table_count change
 // over the same window. That last part is shown as correlation only: stalewatch
 // cannot see which paths fseventsd keeps, only what it was sent.
 //
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andymboyle/stalewatch/internal/churn"
 	"github.com/andymboyle/stalewatch/internal/format"
 	"github.com/andymboyle/stalewatch/internal/store"
 )
@@ -241,8 +243,15 @@ func RenderChurn(w io.Writer, r ChurnReport) {
 	fmt.Fprintf(w, "coverage    %d intervals, %s observed, %d events (%d excluded)\n", cov.Intervals,
 		format.HumanDuration(time.Duration(cov.CoveredSeconds)*time.Second), cov.Events, cov.Excluded)
 	if r.LowerBound {
-		fmt.Fprintf(w, "            OVERFLOWED in %d intervals: counts are a lower bound (queue dropped %d, FSEvents must-scan/dropped %d)\n",
+		fmt.Fprintf(w, "            LOWER BOUND in %d intervals: events were lost, so counts are a lower bound (queue dropped %d, FSEvents must-scan/dropped %d in watched paths",
 			cov.OverflowedIntervals, cov.QueueDropped, cov.MustScan)
+		if cov.UserDropped > 0 || cov.KernelDropped > 0 {
+			fmt.Fprintf(w, "; user-dropped %d, kernel-dropped %d", cov.UserDropped, cov.KernelDropped)
+		}
+		fmt.Fprintln(w, ")")
+	}
+	if cov.TruncatedIntervals > 0 {
+		fmt.Fprintf(w, "            truncated in %d intervals: past churn.max_buckets new directories are counted under (other); totals are exact\n", cov.TruncatedIntervals)
 	}
 	for _, g := range r.Gaps {
 		fmt.Fprintf(w, "gap         %s .. %s (%s): %s\n", format.LocalTime(g.StartedAt), format.LocalTime(g.EndedAt),
@@ -253,6 +262,11 @@ func RenderChurn(w io.Writer, r ChurnReport) {
 
 	fmt.Fprintf(w, "%10s %6s  %s\n", "new paths", "share", "bucket (subtree breakdown)")
 	for _, b := range r.Buckets {
+		// The catch-all bucket has no directory and no useful breakdown.
+		if churn.IsCatchAllBucket(b.Bucket) {
+			fmt.Fprintf(w, "%10d %5.1f%%  %s [directories past churn.max_buckets]\n", b.Total.Created, 100*b.ShareOfNew, churn.OtherBucket)
+			continue
+		}
 		kind := "dir"
 		if b.IsWorktree {
 			kind = "worktree"
@@ -305,6 +319,8 @@ func RenderChurn(w io.Writer, r ChurnReport) {
 
 // TopChurnSource returns the bucket with the most new paths since `since` and
 // its count ("" when none), for the one-line summary in `stalewatch status`.
+// The catch-all "(other)" bucket counts toward the total but is never the top
+// source (it is not a directory).
 func TopChurnSource(st *store.Store, since int64) (string, int64, int64, error) {
 	rows, err := st.ChurnRowsSince(since)
 	if err != nil {
@@ -313,8 +329,11 @@ func TopChurnSource(st *store.Store, since int64) (string, int64, int64, error) 
 	perBucket := map[string]int64{}
 	var total int64
 	for _, r := range rows {
-		perBucket[r.Bucket] += r.Created
 		total += r.Created
+		if churn.IsCatchAllBucket(r.Bucket) {
+			continue
+		}
+		perBucket[r.Bucket] += r.Created
 	}
 	best, bestN := "", int64(0)
 	for b, n := range perBucket {

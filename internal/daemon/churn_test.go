@@ -56,7 +56,8 @@ func feed(s *fakeChurnStream, paths ...string) {
 	s.events <- churn.Event{Path: "/outside-every-root/sentinel"}
 }
 
-// createdSince sums created counts of stored churn rows since a time.
+// createdSince sums created counts of stored churn rows since a time, and
+// checks the daemon stored the same exact total in the interval headers.
 func createdSince(t *testing.T, st *store.Store, since int64) int64 {
 	t.Helper()
 	rows, err := st.ChurnRowsSince(since)
@@ -66,6 +67,19 @@ func createdSince(t *testing.T, st *store.Store, since int64) int64 {
 	var n int64
 	for _, r := range rows {
 		n += r.Created
+	}
+	totals, err := st.ChurnIntervalTotalsSince(since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var header int64
+	for _, c := range totals {
+		if c.StartedAt >= since {
+			header += c.Created
+		}
+	}
+	if header != n {
+		t.Fatalf("header totals %d, rows %d: the daemon must store the exact total with each interval", header, n)
 	}
 	return n
 }

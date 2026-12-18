@@ -92,11 +92,47 @@ func TestBuildChurn(t *testing.T) {
 	var buf bytes.Buffer
 	RenderChurn(&buf, r)
 	out := buf.String()
-	for _, want := range []string{"OVERFLOWED in 1 intervals: counts are a lower bound", "gap ", "1101 new paths", "/w/app [worktree]",
+	for _, want := range []string{"LOWER BOUND in 1 intervals: events were lost", "gap ", "1101 new paths", "/w/app [worktree]",
 		"node_modules +1000/-10", "... and 1 more buckets", "correlation, not proof", "100.0 MiB -> 2.0 GiB", "note: 1010 of 1101"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("render missing %q:\n%s", want, out)
 		}
+	}
+}
+
+// TestChurnOtherBucket stores a truncated interval whose directories past the
+// cap were folded into "(other)": the report shows it as a catch-all line (no
+// breakdown), says the interval was truncated with exact totals, and
+// TopChurnSource never names it.
+func TestChurnOtherBucket(t *testing.T) {
+	st, live := fixture(t)
+	iv := store.ChurnInterval{StartedAt: live.Now.Add(-10 * time.Minute).Unix(), EndedAt: live.Now.Add(-5 * time.Minute).Unix(), Events: 900,
+		Created: 900, Truncated: true}
+	rows := []store.ChurnRow{{Bucket: "(other)", Created: 600, Removed: 3}, {Bucket: "/w/app", IsWorktree: true, Subtree: "node_modules", Created: 300}}
+	if err := st.InsertChurnInterval(iv, rows); err != nil {
+		t.Fatal(err)
+	}
+	r, err := BuildChurn(st, live, time.Hour, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Total.Created != 900 || r.LowerBound || r.Coverage.TruncatedIntervals != 1 {
+		t.Fatalf("total %+v lower bound %v coverage %+v", r.Total, r.LowerBound, r.Coverage)
+	}
+	var buf bytes.Buffer
+	RenderChurn(&buf, r)
+	out := buf.String()
+	for _, want := range []string{"truncated in 1 intervals", "totals are exact", "(other) [directories past churn.max_buckets]", "900 new paths"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "LOWER BOUND") || strings.Contains(out, "(other) +600") {
+		t.Errorf("render:\n%s", out)
+	}
+	best, n, total, err := TopChurnSource(st, iv.StartedAt)
+	if err != nil || best != "/w/app" || n != 300 || total != 900 {
+		t.Errorf("top source %q %d of %d err %v", best, n, total, err)
 	}
 }
 

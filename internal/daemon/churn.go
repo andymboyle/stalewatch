@@ -190,20 +190,25 @@ func flushChurn(st *store.Store, logger *slog.Logger, cs *churnState, now time.T
 	cs.lastFlush = now
 
 	rows := make([]store.ChurnRow, 0, len(iv.Rows))
-	var created int64
 	for _, r := range iv.Rows {
 		rows = append(rows, store.ChurnRow{Bucket: r.Bucket, IsWorktree: r.IsWorktree, Subtree: r.Subtree, Created: r.Created,
 			Removed: r.Removed, Renamed: r.Renamed, Modified: r.Modified, NewWorktrees: r.NewWorktrees})
-		created += r.Created
 	}
+	// The header's Created is the aggregator's own counter, kept apart from the
+	// (bounded) rows; the overflowed column means "counts are a lower bound".
 	header := store.ChurnInterval{StartedAt: iv.Start.Unix(), EndedAt: iv.End.Unix(), Events: iv.Events, Excluded: iv.Excluded,
-		MustScan: iv.MustScan, QueueDropped: iv.QueueDropped, Overflowed: iv.Overflowed}
+		MustScan: iv.MustScan, QueueDropped: iv.QueueDropped, Overflowed: iv.LowerBound, Created: iv.Created, Truncated: iv.Truncated,
+		MustScanIgnored: iv.MustScanIgnored, UserDropped: iv.UserDropped, KernelDropped: iv.KernelDropped}
 	if err := st.InsertChurnInterval(header, rows); err != nil {
 		logger.Error("store churn interval failed", "err", err.Error())
 		return
 	}
-	attrs := []any{"events", iv.Events, "created", created, "rows", len(rows), "excluded", iv.Excluded,
-		"must_scan", iv.MustScan, "queue_dropped", iv.QueueDropped, "overflowed", iv.Overflowed}
+	attrs := []any{"events", iv.Events, "created", iv.Created, "rows", len(rows), "excluded", iv.Excluded,
+		"must_scan", iv.MustScan, "must_scan_ignored", iv.MustScanIgnored, "user_dropped", iv.UserDropped, "kernel_dropped", iv.KernelDropped,
+		"queue_dropped", iv.QueueDropped, "truncated", iv.Truncated, "lower_bound", iv.LowerBound}
+	if len(iv.LossPaths) > 0 {
+		attrs = append(attrs, "loss_paths", iv.LossPaths)
+	}
 	if len(iv.Rows) > 0 {
 		attrs = append(attrs, "top_bucket", iv.Rows[0].Bucket, "top_subtree", iv.Rows[0].Subtree, "top_created", iv.Rows[0].Created)
 	}
