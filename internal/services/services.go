@@ -312,17 +312,21 @@ func AppendOutcomes(path string, outcomes []store.ServiceOutcome) error {
 	if err != nil {
 		return fmt.Errorf("open service outcome marker %s: %w", path, err)
 	}
-	defer f.Close()
 	var buf bytes.Buffer
 	for _, o := range outcomes {
 		line, err := json.Marshal(o)
 		if err != nil {
+			_ = f.Close()
 			return fmt.Errorf("encode service outcome %s: %w", o.Name, err)
 		}
 		buf.Write(append(line, '\n'))
 	}
 	if _, err := f.Write(buf.Bytes()); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("write service outcome marker %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close service outcome marker %s: %w", path, err)
 	}
 	return nil
 }
@@ -338,7 +342,7 @@ func ReadOutcomes(path string) ([]store.ServiceOutcome, []string, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("open service outcome marker %s: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var out []store.ServiceOutcome
 	var problems []string
 	sc := bufio.NewScanner(f)

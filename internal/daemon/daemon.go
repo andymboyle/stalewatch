@@ -184,7 +184,11 @@ func Run(paths config.Paths, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer st.Close()
+	defer func() {
+		if err := st.Close(); err != nil {
+			logger.Error("close database failed", "err", err.Error())
+		}
+	}()
 
 	cfg, err := resolveConfig(st, paths, logger)
 	if err != nil {

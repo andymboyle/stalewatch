@@ -280,8 +280,10 @@ func appendMarker(path string, m daemon.RestartMarker) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	line, _ := json.Marshal(m)
-	_, err = f.Write(append(line, '\n'))
-	return err
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
