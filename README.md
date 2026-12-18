@@ -300,6 +300,51 @@ It never fails a prompt. Setup keeps every other setting, writes a backup
 first, refuses malformed JSON and will not replace another tool's status line
 without `--force`. `--remove` takes the entries out.
 
+What it looks like. The status line sits at the bottom of every Claude Code
+tab, and the last word changes (`ok`, `high`, `stale`):
+
+```
+> the page isn't picking up my css changes
+
+  fsev 8.5MB stale
+```
+
+The hook never prints anything you see. It hands Claude a note, once per
+session, when there's something worth knowing. This is the real text for a tab
+that was open before a restart:
+
+```
+stalewatch: fseventsd (the macOS file-event daemon) restarted at 2026-12-16
+10:32 CST (restart not caused by stalewatch: macOS, a crash or someone else).
+This Claude Code session (pid 41877) started earlier, at 2026-12-15 12:56 CST.
+It has a file-watcher thread but fseventsd's client list shows no stream for
+it, so this session's own file watchers, and any dev servers, watch-mode
+builds, test watchers or language servers started before the restart, are
+expected to receive no file events while reporting no error. Restart those if
+the task depends on them; `stalewatch stale` lists them by terminal and
+worktree. Outside edits to this session's settings may not be picked up until
+the user restarts this tab.
+```
+
+So a conversation can go like this (illustration, not a recording):
+
+```
+> the page isn't picking up my css changes
+
+* The file-event daemon restarted yesterday at 10:32, and the Vite server in
+  this worktree was started before that, so it's no longer being told about
+  file changes. Let me check.
+
+* Bash(stalewatch stale)
+  [confirmed deaf] [tty ttys003] ~/Code/myapp
+     41210  node  deaf  node  age 2d03h  node .../node_modules/.bin/vite
+
+* That's the one. Restart `bun run dev` in ttys003 and the changes will show
+  up. Nothing is wrong with your CSS.
+```
+
+`stalewatch hook --explain` shows what the hook would say in the current tab.
+
 ## Security and privacy
 
 stalewatch runs as you, never as root. The only privilege it can use is
