@@ -2,6 +2,14 @@
 
 What changed in each release, newest first.
 
+## Unreleased
+
+- **CI now runs a linter.** golangci-lint 2.16 runs on every push, after the
+  tests. `make lint` runs it locally, and the rules are in `.golangci.yml`.
+- **Three failed writes are no longer silent.** An error closing the restart
+  marker file or the service outcome file is now returned by the command, and
+  an error closing the daemon's database is logged. The linter found all three.
+
 ## 0.1.0 (2026-12-18)
 
 - **Tracks `fseventsd`'s memory and restarts.** By default the daemon checks
