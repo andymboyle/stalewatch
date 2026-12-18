@@ -4,6 +4,11 @@ A macOS daemon and CLI that keeps an eye on `fseventsd`, the system's
 file-event daemon. It tracks its memory and its restarts, and it tells you
 which of your processes a restart left silently deaf to file changes.
 
+> **Status: early.** Measured on one Mac (macOS 14.6, Apple Silicon). The
+> cause of the memory growth is still unknown. Build from source only for now.
+
+[Compatibility table](docs/COMPATIBILITY.md) · [Evidence levels](docs/EVIDENCE.md) · [Leak test](docs/LEAK.md) · [Security](SECURITY.md)
+
 What `stalewatch stale` tells you after a restart (an illustration of real
 output, shortened, with names changed):
 
@@ -75,7 +80,7 @@ What I know:
 
 - `fseventsd` can grow to tens of GB. One observed case: about 25 GB after 42
   days of uptime on macOS 14.6 (a 36 GB Mac). Other people have written up the
-  same growth on macOS 15 and later (see [Related projects](#related-projects)).
+  same growth on macOS 15 and later (see [Why stalewatch](#why-stalewatch-and-when-to-use-something-else)).
   Here is that instance's string table, from the four days of its state
   records that stalewatch has:
 
@@ -100,9 +105,8 @@ What I don't know:
   [docs/LEAK.md](docs/LEAK.md).
 - Whether other macOS versions behave the same.
 
-Fair warning: everything above was measured on one Mac (macOS 14.6, Apple
-Silicon). That's a sample size of one. If you're on something else, send me
-your results: [Help test other macOS versions](#help-test-other-macos-versions).
+Everything above was measured on one Mac. That's a sample size of one. If
+you're on something else, send me your results: [How you can help](#how-you-can-help).
 
 ## Requirements
 
@@ -378,10 +382,42 @@ it to an issue); `python3 compat/table.py` regenerates
 `sh compat/native_repro.sh` is the minimal version: three C FSEvents streams
 that differ only in where they are scheduled.
 
-## Related projects
+## How you can help
 
-I'm not the only one who has run into this. Other tools for a runaway
-`fseventsd`, mostly by restarting it:
+- **Catch the growth in the act.** If your `fseventsd` is already huge,
+  install stalewatch before you restart it, let it run, and open an issue with
+  the output of `stalewatch leak` and `stalewatch history`. One Mac cannot
+  produce this on demand.
+- **Run the harness on another Mac.** macOS 15 and later especially, or an
+  Intel Mac. Run it as described [above](#help-test-other-macos-versions) and
+  send the results file.
+- **Test watchers that aren't covered yet.** Deno, watchman, fswatch and Go
+  programs that use FSEvents through cgo have harness entries but no measured
+  runs. Rust `notify` and editors (VS Code, JetBrains) have none. A watcher is a
+  small program in `compat/watchers/` that takes a directory and a log path,
+  writes `READY` to the log once it watches and a line with the file name for
+  every event, plus an entry in `WATCHERS` and `watcher_argv` in
+  `compat/run.py`.
+- **Fix it upstream.** In the small C reproduction (`compat/native_repro.sh`)
+  the only difference is where the FSEvents stream is scheduled. A stream on a
+  secondary thread's run loop goes deaf. One on a dispatch queue or the main
+  run loop survives. So the deafness looks fixable in the runtimes themselves.
+- **Count distinct new paths.** Churn counts creation events. Counting distinct
+  new paths instead would let `stalewatch leak` tell a million new files from
+  one file created a million times.
+- **Packaging.** A Homebrew tap, and signed, notarized release binaries.
+
+## Why stalewatch (and when to use something else)
+
+If all you want is `fseventsd` restarted when it gets big, the tools below do
+that with less machinery. And if the growth takes weeks to matter for you,
+rebooting once a month also works.
+
+stalewatch is for when you keep many long-running watchers, dev servers or
+agent sessions open and need to know what a restart broke. Or when you want
+data on what `fseventsd` is doing before and after a restart.
+
+Other tools for a runaway `fseventsd`, mostly by restarting it:
 
 - [Hixie/contraptions `fseventsd-watchdog`](https://github.com/Hixie/contraptions/tree/main/fseventsd-watchdog):
   restarts `fseventsd` when it logs a warning that comes before the growth,
@@ -401,10 +437,6 @@ I'm not the only one who has run into this. Other tools for a runaway
 - [arpwal/leftovers](https://github.com/arpwal/leftovers): a menu-bar app that
   cleans up leftover processes, including an `fseventsd` watchdog.
 
-stalewatch can restart `fseventsd` too. The part I actually cared about, and
-the part these mostly leave out, is telling you which running processes a
-restart affected.
-
 ## Uninstall
 
 ```
@@ -416,6 +448,11 @@ stalewatch uninstall --purge            # also deletes database, config, logs, h
 
 Run the first two before `uninstall`, because it removes the binary copy they
 need.
+
+## Contributing
+
+`make` builds `./bin/stalewatch`. `make check` runs gofmt, go vet and the
+tests. Read [CONTRIBUTING.md](CONTRIBUTING.md) before sending a change.
 
 ## License
 
