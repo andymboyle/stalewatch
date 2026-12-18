@@ -54,4 +54,5 @@ file to `compat/results/`. Commit that file and regenerate the table with
 that page by hand. `internal/classify` maps runtimes to expected behaviour from
 those results: when new results change a verdict, update its `Rules` table in
 the same change. `sh compat/native_repro.sh` is the minimal C reproduction of
-the scheduling difference, for upstream bug reports.
+the scheduling difference: three FSEvents streams that differ only in where they
+are scheduled.
