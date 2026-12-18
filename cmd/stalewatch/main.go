@@ -8,7 +8,7 @@
 //	restart            internal/restart  confirmed `sudo killall fseventsd` + checklist,
 //	                                     busy check, optional service bounce
 //	churn              internal/report   which directories create the most new paths
-//	leak               internal/leak     tests the leak hypothesis (new paths vs watchers)
+//	leak               internal/leak     tests one leak hypothesis (new paths vs watchers)
 //	services           internal/report,  declared services: list, check, bounce
 //	                   internal/services
 //	run                internal/supervise  run a command, restart it when fseventsd restarts

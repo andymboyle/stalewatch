@@ -1,8 +1,15 @@
 // Package leak implements `stalewatch leak`: it tests, from stalewatch's own
-// stored data, the leading hypothesis for fseventsd's memory leak:
+// stored data, one hypothesis about fseventsd's memory growth:
 //
 //	fseventsd's memory footprint and string table grow with the number of
 //	distinct NEW paths created on the volume, not with the number of watchers.
+//
+// The cause of the growth is not known, and this is a hypothesis under test, not
+// an established result. Two days of data on one machine already showed hours
+// with over a million new paths and almost no growth, so if paths matter at all
+// it is likely only after something fails late in an instance's life; the
+// working guess (unverified) is that paths accumulate from that point on. With
+// little growth in the window, the report says "not enough data yet".
 //
 // Data flow: Build loads the series read-only from the store (Load), then
 // Analyze (pure, no I/O; tests feed it synthetic Input) does the work:

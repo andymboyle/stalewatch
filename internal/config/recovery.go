@@ -1,6 +1,7 @@
 // recovery.go holds the settings for the prevention and recovery features:
-// churn attribution (which directories create new paths fastest, the leading
-// suspect for fseventsd's leak), quiet-moment deferral of unattended restarts,
+// churn attribution (which directories create new paths fastest; whether that
+// relates to fseventsd's memory growth is unverified, see internal/leak),
+// quiet-moment deferral of unattended restarts,
 // and the declared services bounced after a restart.
 //
 // Flow: Default() in config.go calls the default* functions below; validate() in

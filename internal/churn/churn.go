@@ -1,13 +1,17 @@
-// Package churn attributes file-system churn to directories, to show what is
-// feeding fseventsd's memory growth.
+// Package churn attributes file-system churn to directories: which git
+// worktrees and directories send fseventsd the most events.
 //
-// Why creations are counted separately: the leading hypothesis (from this
-// project's own measurements and other people's reports) is that fseventsd's
-// leak tracks the number of DISTINCT NEW PATHS it has seen (its string table only
-// grows), not the raw event rate or the number of watchers. A file rewritten a
-// thousand times is one path; a dependency install is hundreds of thousands of new
-// ones. So "created" is the headline count; renames, removals, modifications and
-// dropped/must-rescan flags are kept beside it for context.
+// Why creations are counted separately: one hypothesis about fseventsd's memory
+// growth is that, at least once something has gone wrong inside an instance, it
+// keeps every DISTINCT NEW PATH it is sent (its string table grows), so growth
+// would follow new paths rather than the raw event rate or the number of
+// watchers. The cause of the growth is not known: on the one machine observed,
+// hours with over a million creations produced almost no growth, so churn alone
+// does not explain it. `stalewatch leak` tests the hypothesis against this data.
+// A file rewritten a thousand times is one path; a dependency install is hundreds
+// of thousands of new ones. So "created" is the headline count; renames,
+// removals, modifications and dropped/must-rescan flags are kept beside it for
+// context.
 //
 // Totals versus attribution: the interval's total new-path count (Interval.Created)
 // is a plain counter kept apart from the per-directory map, so it stays exact

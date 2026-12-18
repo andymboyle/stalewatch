@@ -1,5 +1,6 @@
 // churn.go implements `stalewatch churn`: which directories created the most new
-// paths in a window (the leading suspect for fseventsd's memory growth), with a
+// paths in a window (whether that relates to fseventsd's memory growth is not
+// known; see internal/leak), with a
 // per-bucket breakdown by heavy subtree, the system-wide total, coverage (gaps,
 // lower-bound intervals where events were lost, truncated intervals whose
 // attribution was folded into the "(other)" bucket), and fseventsd's memory and string_table_count change

@@ -14,8 +14,9 @@ import (
 
 // HelpSummary is the --help text: what is tested, how, the verdict rules and
 // the limits.
-const HelpSummary = `Test the leak hypothesis from stalewatch's own data: fseventsd's memory footprint and
-string table grow with the number of NEW paths created, not with the number of watchers.
+const HelpSummary = `Test one hypothesis about fseventsd's memory growth from stalewatch's own data: the
+footprint and string table grow with the number of NEW paths created, not with the number
+of watchers. The cause of the growth is not known; this is a hypothesis under test.
 
 Method: within each fseventsd instance (never across a restart), hourly intervals between
 memory samples (footprint) and intervals between consecutive state records (string table).
