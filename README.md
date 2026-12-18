@@ -1,20 +1,20 @@
 # stalewatch
 
-A macOS daemon and CLI that watches `fseventsd`, the system's file-event
-daemon: its memory, its restarts, and which of your processes a restart leaves
-silently deaf to file changes.
+A macOS daemon and CLI that keeps an eye on `fseventsd`, the system's
+file-event daemon. It tracks its memory and its restarts, and it tells you
+which of your processes a restart left silently deaf to file changes.
 
 ## What it does
 
-- **Watches `fseventsd` and alerts.** It records `fseventsd`'s memory
-  footprint, its state records from the unified log and every restart,
-  whoever caused it, and sends a macOS notification when memory or the string
-  table crosses a threshold, when delivery probes fail, or when `fseventsd`
-  restarts.
+- **Watches `fseventsd` and yells when it's in trouble.** It records
+  `fseventsd`'s memory footprint, its state records from the unified log and
+  every restart, whoever caused it. You get a macOS notification when memory or
+  the string table crosses a threshold, when delivery probes fail, or when
+  `fseventsd` restarts.
 - **Tells you which processes a restart broke.** Restarting `fseventsd`
   silently breaks FSEvents watchers that were already running in node (libuv),
-  Bun and Python watchdog: the process stays alive, gets no more events and
-  reports no error. This was measured, not assumed
+  Bun and Python watchdog. The process stays alive, gets no more events and
+  reports no error. I actually measured this one
   ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)). After a restart,
   `stalewatch stale` lists your processes that started before it, grouped by
   terminal and git worktree, each with an evidence level: `no watcher`,
@@ -22,7 +22,7 @@ silently deaf to file changes.
   ([docs/EVIDENCE.md](docs/EVIDENCE.md)).
 - **Restarts a dev server for you.** `stalewatch run -- <command>` runs a
   command and restarts it whenever `fseventsd` restarts, so its watchers are
-  always fresh. It needs no daemon or config.
+  always fresh. No daemon or config needed.
 - **Optional safe restart.** `stalewatch restart` restarts `fseventsd` and
   lists what to restart afterwards. With one sudoers line (`stalewatch
   install-helper`) it needs no password, and you can opt in to an automatic
@@ -30,35 +30,37 @@ silently deaf to file changes.
 - **Optional Claude Code integration.** A hook that tells a Claude Code session
   when it was started before the last restart, and a status line.
 
-It does not prevent or fix the memory growth, and it cannot test another
-process's watcher directly; the evidence levels say what each verdict rests on.
+What it won't do: prevent or fix the memory growth. It also can't test another
+process's watcher directly, so every verdict comes with an evidence level that
+says what it rests on.
 
 ## Why the hell did you write this?
 
-Because my Mac ground to a halt and it took me far too long to find out why.
+Because my Mac ground to a halt and it took me way too long to figure out why.
 
-I work with a lot of long-running terminals open at once: AI coding agents
-(Claude Code, mostly) in separate git worktrees, each with its own dev server,
-type checker and test watcher, left running for days. After about six weeks
-without a reboot, a 36 GB machine was swapping almost 19 GB and everything was
-slow. The culprit was not any of my own processes. It was `fseventsd`, a macOS
-system daemon I had never thought about, sitting at about 25 GB.
+I keep a lot of long-running terminals open at once. Mostly AI coding agents
+(Claude Code), each in its own git worktree with its own dev server, type
+checker and test watcher, and I leave them running for days. After about six
+weeks without a reboot, my 36 GB machine was swapping almost 19 GB and
+everything crawled. None of my own processes were the problem. It was
+`fseventsd`, a macOS system daemon I had never once thought about, sitting at
+about 25 GB.
 
-Restarting `fseventsd` fixed the memory at once: swap fell from about 18 GB to
-7 GB. Then the second problem showed up. Hot reload and type checking quietly
-stopped working in terminals all over the machine. Nothing crashed and nothing
-logged an error; the watchers were simply no longer being told about file
-changes. With a dozen tabs open I had no way to tell which ones were broken
-short of restarting everything.
+Restarting `fseventsd` fixed the memory right away: swap fell from about 18 GB
+to 7 GB. Great. Then the second problem showed up. Hot reload and type checking
+quietly stopped working in terminals all over the machine. Nothing crashed and
+nothing logged an error. The watchers had stopped being told about file
+changes, and that was it. I had a dozen tabs open and no way to tell which ones
+were broken, short of restarting every damn one of them.
 
-So this tool does the two things I wanted that day: it notices when
+So stalewatch does the two things I wanted that day. It notices when
 `fseventsd` is growing before the machine falls over, and after a restart it
 tells me (and the agents in those terminals) exactly which processes need
 restarting.
 
-## What is known and not known
+## What I know and what I don't
 
-Known:
+What I know:
 
 - `fseventsd` can grow to tens of GB. One observed case: about 25 GB after 42
   days of uptime on macOS 14.6 (a 36 GB Mac). Other people have written up the
@@ -73,19 +75,20 @@ Known:
   deaf, while streams on a dispatch queue or the main run loop survive. Polling
   watchers, Go fsnotify (kqueue) and TypeScript 7's watcher keep working.
 
-Not known:
+What I don't know:
 
-- **The cause of the growth.** In two days of observation on one machine,
-  hours with over a million file creations produced almost no memory growth,
-  so simple file churn does not explain it. The working guess, unverified, is
-  a failure that starts late in an instance's life, after which paths
-  accumulate. `stalewatch leak` exists to test this from stalewatch's own data
-  and currently reports "not enough data yet". Details:
+- **Why it grows.** Honestly, no idea yet. In two days of watching one machine,
+  hours with over a million file creations produced almost no memory growth, so
+  simple file churn doesn't explain it. My working guess, and it's only a
+  guess, is a failure that starts late in an instance's life, after which paths
+  pile up. `stalewatch leak` exists to test that from stalewatch's own data,
+  and right now it says "not enough data yet". Details:
   [docs/LEAK.md](docs/LEAK.md).
 - Whether other macOS versions behave the same.
 
-Evidence base: everything above was measured on one Mac (macOS 14.6, Apple
-Silicon). Results from other versions are welcome; see [Help test other macOS
+Fair warning: everything above was measured on one Mac (macOS 14.6, Apple
+Silicon). That's a sample size of one. If you're on something else, I'd love
+your results; see [Help test other macOS
 versions](#help-test-other-macos-versions).
 
 ## Requirements
@@ -98,7 +101,7 @@ versions](#help-test-other-macos-versions).
 
 ## Install
 
-Build from source:
+Build from source (it's the only way for now):
 
 ```
 git clone https://github.com/andymboyle/stalewatch
@@ -107,9 +110,9 @@ make                      # builds ./bin/stalewatch
 ./bin/stalewatch install
 ```
 
-Homebrew and prebuilt release binaries are not available yet: there is no tap
-and no signed release. (`packaging/homebrew/` and `scripts/release.sh` are
-templates for later.)
+No Homebrew and no prebuilt release binaries yet: there's no tap and no signed
+release. (`packaging/homebrew/` and `scripts/release.sh` are templates for
+later.)
 
 `install` copies the binary to `~/.local/bin/stalewatch` (change with
 `--bin-dir`; `--link-dir <dir on PATH>` adds a symlink) and the LaunchAgent
@@ -215,6 +218,8 @@ its flags. Every view takes `--json` (schema-versioned, for scripts).
 
 ## Run a dev server under stalewatch
 
+The no-setup option. Wrap your dev server and stop thinking about it:
+
 ```
 $ stalewatch run -- bun run dev
   VITE v6.0.0  ready in 412 ms
@@ -259,8 +264,8 @@ grown too large", at most once per 6 hours. It waits for a quiet moment: while
 a build, test run or package install is running, or the load is high, it
 defers, for at most 30 minutes, or at once if the footprint reaches 8 GiB.
 
-It is off by default because every restart deafens the watchers running at
-that moment; choose that trade knowingly. To turn it on: `stalewatch
+It's off by default because every restart deafens whatever watchers are
+running at that moment. Only turn it on if you're fine with that trade. To turn it on: `stalewatch
 install-helper`, set `"auto_restart": {"enabled": true}` in the config, and
 restart the daemon.
 
@@ -310,8 +315,8 @@ how to report a vulnerability: [SECURITY.md](SECURITY.md).
 
 ## Help test other macOS versions
 
-Only macOS 14.6 has been measured. On another version, from the repository
-root:
+Only macOS 14.6 has been measured, which is a thin evidence base. If you're on
+another version, run this from the repository root:
 
 ```
 python3 compat/run.py            # asks before restarting fseventsd
@@ -334,7 +339,8 @@ that differ only in where they are scheduled.
 
 ## Related projects
 
-Other tools for a runaway `fseventsd`, mostly by restarting it:
+I'm not the only one who has run into this. Other tools for a runaway
+`fseventsd`, mostly by restarting it:
 
 - [Hixie/contraptions `fseventsd-watchdog`](https://github.com/Hixie/contraptions/tree/main/fseventsd-watchdog):
   restarts `fseventsd` when it logs a warning that comes before the growth,
@@ -354,8 +360,9 @@ Other tools for a runaway `fseventsd`, mostly by restarting it:
 - [arpwal/leftovers](https://github.com/arpwal/leftovers): a menu-bar app that
   cleans up leftover processes, including an `fseventsd` watchdog.
 
-stalewatch can restart `fseventsd` too; its main job is the part these mostly
-leave out: telling you which running processes a restart affected.
+stalewatch can restart `fseventsd` too. The part I actually cared about, and
+the part these mostly leave out, is telling you which running processes a
+restart affected.
 
 ## Uninstall
 
@@ -366,7 +373,8 @@ stalewatch uninstall                    # LaunchAgent and binary copy; keeps dat
 stalewatch uninstall --purge            # also deletes database, config, logs, hook state
 ```
 
-Run the first two before `uninstall`, which removes the binary copy they need.
+Run the first two before `uninstall`, because it removes the binary copy they
+need.
 
 ## License
 
