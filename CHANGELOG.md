@@ -42,5 +42,5 @@ What changed in each release, newest first.
   never fails a prompt.
 - **Runs as you and stays on your Mac.** No root, no network connections. Data
   is pruned after 30 days.
-- **Builds from source only.** Go 1.27.4 or newer and the Xcode Command Line
+- **Builds from source only.** Go 1.26 or newer and the Xcode Command Line
   Tools. Targets macOS 14.0, tested on macOS 14.6.

@@ -112,7 +112,7 @@ you're on something else, send me your results: [How you can help](#how-you-can-
 
 - macOS on Apple Silicon or Intel. Tested on macOS 14.6 only; builds target
   macOS 14.0 as the minimum.
-- Go 1.27.4 or newer (the `go` line in `go.mod`) and the Xcode Command Line
+- Go 1.26 or newer (the `go` line in `go.mod`) and the Xcode Command Line
   Tools (`xcode-select --install`): the build needs cgo, because the FSEvents
   streams use CoreServices.
 
