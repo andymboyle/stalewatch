@@ -14,7 +14,7 @@ which of your processes a restart left silently deaf to file changes.
 - **Tells you which processes a restart broke.** Restarting `fseventsd`
   silently breaks FSEvents watchers that were already running in node (libuv),
   Bun and Python watchdog. The process stays alive, gets no more events and
-  reports no error. Measured, not guessed
+  reports no error. I actually measured this one
   ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)). After a restart,
   `stalewatch stale` lists your processes that started before it, grouped by
   terminal and git worktree, each with an evidence level: `no watcher`,
@@ -85,8 +85,8 @@ What I don't know:
 - Whether other macOS versions behave the same.
 
 Fair warning: everything above was measured on one Mac (macOS 14.6, Apple
-Silicon). Sample size of one. If you're on something else, send me your
-results: [Help test other macOS versions](#help-test-other-macos-versions).
+Silicon). That's a sample size of one. If you're on something else, send me
+your results: [Help test other macOS versions](#help-test-other-macos-versions).
 
 ## Requirements
 
@@ -376,3 +376,5 @@ need.
 ## License
 
 MIT; see [LICENSE](LICENSE).
+
+Okay, thanks for reading. Bye.
