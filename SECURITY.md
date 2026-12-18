@@ -39,7 +39,25 @@ sudo -n -l /usr/bin/killall fseventsd     # succeeds only if the rule is active
 
 Remove it: `stalewatch uninstall-helper`, or `sudo rm /etc/sudoers.d/stalewatch`.
 
-## Commands you declare are run (services)
+## The daemon samples your processes
+
+To tell whether a process has an FSEvents watcher thread (see
+[docs/EVIDENCE.md](docs/EVIDENCE.md)), the daemon reads thread lists of your
+own processes through libproc and, for processes where that finds no named
+watcher thread (node, for example), runs `/usr/bin/sample <pid> 1` on them at
+nice 20. `sample` needs
+no root and works only on processes of your own user; it suspends the target
+briefly while it reads its stacks. Only processes on a runtime expected to go
+deaf that started before the current fseventsd are sampled, at most 4 per poll
+and 40 per hour. The sample report is written to a temporary file in `TMPDIR`
+and deleted at once; only derived fields are stored (see below). Turn it off
+with `"watcher_evidence": {"enabled": false}`.
+
+## Commands you run or declare
+
+`stalewatch run -- <command> [args...]` starts the command you give it as its
+own child, directly (no shell), with your environment and your terminal, and
+starts it again after each fseventsd restart. It runs nothing else.
 
 If you declare `services` in the config, stalewatch runs their `restart` and
 `verify` commands: after `stalewatch restart --bounce`, on `stalewatch services
@@ -55,6 +73,10 @@ as you, which is no more than they could already do with your shell startup
 files; keep the file writable only by you. `stalewatch services check`
 validates the declarations without running anything. No services are declared
 by default.
+
+`stalewatch setup claude-code` edits `~/.claude/settings.json` (adding hook
+and status line entries that run `stalewatch`), after writing a timestamped
+backup next to it; `--dry-run` shows the change first.
 
 ## The compatibility harness restarts fseventsd
 
@@ -72,12 +94,33 @@ Everything stays on your Mac. stalewatch makes no network connections.
 
 | Path | Contents |
 | --- | --- |
-| `~/Library/Application Support/stalewatch/stalewatch.db` | SQLite database: fseventsd pids, start times and memory samples; fseventsd state records copied from the unified log (including the paths FSEvents clients watch); command lines (truncated to `max_cmdline_chars`, default 300), working directories, git worktree roots and terminals (ttys) of your tracked processes; probe results; alerts sent; churn counts (see below); service bounce outcomes (exit status and the last part of each command's output) |
+| `~/Library/Application Support/stalewatch/stalewatch.db` | SQLite database, see below |
 | `~/Library/Application Support/stalewatch/hook-state/` | which notes the Claude Code hook already said, per session |
-| `~/Library/Application Support/stalewatch/probe/` | empty scratch files written by the delivery probe |
+| `~/Library/Application Support/stalewatch/probe/` | small scratch files written by the delivery probe |
 | `~/Library/Application Support/stalewatch/restart-requests.jsonl`, `service-outcomes.jsonl` | records handed from the CLI to the daemon (restart requests, service bounce outcomes) |
+| `~/Library/Application Support/stalewatch/daemon.lock` | the daemon's single-instance lock |
 | `~/.config/stalewatch/config.json` | settings |
 | `~/Library/Logs/stalewatch/` | JSON logs of the daemon, hook and status line |
+
+The database holds:
+
+- fseventsd: pids, start times, memory samples, restarts and their source,
+  "event table has grown too large" warnings, and state records and client
+  lists copied from the unified log (these include the paths FSEvents clients
+  watch, for every process on the Mac that watches files, and those processes'
+  pids and names);
+- your tracked processes: pid, start time, name, command line (truncated to
+  `max_cmdline_chars`, default 300), working directory, git worktree root and
+  terminal (tty);
+- watcher evidence per tracked process: whether a watcher thread was found and
+  how (thread listing or `sample`), the thread ids, the time and cost of the
+  check, any `sample` error message, and CPU-time baselines of the watcher
+  threads;
+- delivery probe results and the canary streams stalewatch opened;
+- alerts sent;
+- churn counts (see below);
+- service bounce outcomes (exit status and the last part of each command's
+  output).
 
 Churn attribution (`churn.enabled`, on by default) watches the configured roots
 (default your home directory, excluding `~/Library` and `~/.Trash`) with one
@@ -94,10 +137,12 @@ with mode 0644 in directories with mode 0755, so they are protected only by
 your home directory's permissions.
 
 `stalewatch uninstall --purge` deletes all of the above except the sudoers
-line and the Claude Code settings entries (see the README).
+line and the Claude Code settings entries (remove those with `stalewatch
+uninstall-helper` and `stalewatch setup claude-code --remove`).
 
 ## Reporting a vulnerability
 
-<!-- OWNER: replace this line with a private contact (email or GitHub security advisories link). -->
-Please report security issues privately to: **CONTACT TO BE FILLED IN BY THE OWNER**.
+Report security problems privately through GitHub's private vulnerability
+reporting: https://github.com/andymboyle/stalewatch/security/advisories/new
+
 Do not open a public issue for a security problem.
