@@ -33,6 +33,29 @@ silently deaf to file changes.
 It does not prevent or fix the memory growth, and it cannot test another
 process's watcher directly; the evidence levels say what each verdict rests on.
 
+## Why the hell did you write this?
+
+Because my Mac ground to a halt and it took me far too long to find out why.
+
+I work with a lot of long-running terminals open at once: AI coding agents
+(Claude Code, mostly) in separate git worktrees, each with its own dev server,
+type checker and test watcher, left running for days. After about six weeks
+without a reboot, a 36 GB machine was swapping almost 19 GB and everything was
+slow. The culprit was not any of my own processes. It was `fseventsd`, a macOS
+system daemon I had never thought about, sitting at about 25 GB.
+
+Restarting `fseventsd` fixed the memory at once: swap fell from about 18 GB to
+7 GB. Then the second problem showed up. Hot reload and type checking quietly
+stopped working in terminals all over the machine. Nothing crashed and nothing
+logged an error; the watchers were simply no longer being told about file
+changes. With a dozen tabs open I had no way to tell which ones were broken
+short of restarting everything.
+
+So this tool does the two things I wanted that day: it notices when
+`fseventsd` is growing before the machine falls over, and after a restart it
+tells me (and the agents in those terminals) exactly which processes need
+restarting.
+
 ## What is known and not known
 
 Known:
