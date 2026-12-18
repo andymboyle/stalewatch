@@ -379,5 +379,3 @@ need.
 ## License
 
 MIT; see [LICENSE](LICENSE).
-
-Okay, thanks for reading. Bye.
