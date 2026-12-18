@@ -78,7 +78,7 @@ func Run(cfg config.Config, paths config.Paths, stdin *os.File, out io.Writer, o
 		return err
 	}
 	fmt.Fprintf(out, "\nAfter the restart these %d tracked processes will be possibly stale:\n", count)
-	report.RenderGroups(out, groups)
+	report.RenderGroups(out, groups, false)
 
 	printBusy(cfg, out)
 	if opts.DryRun || opts.Bounce {
@@ -144,7 +144,7 @@ func Run(cfg config.Config, paths config.Paths, stdin *os.File, out io.Writer, o
 	}
 
 	fmt.Fprintf(out, "\nChecklist: bounce what relies on file events (grouped by terminal and worktree).\n%s\n", report.StaleHint)
-	report.RenderGroups(out, groups)
+	report.RenderGroups(out, groups, false)
 	fmt.Fprintln(out, "\nRe-check any time with: stalewatch stale")
 	return nil
 }

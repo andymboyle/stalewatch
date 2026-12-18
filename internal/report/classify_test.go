@@ -109,7 +109,7 @@ func TestStaleOrdersDeafFirst(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	RenderStale(&buf, r)
+	RenderStale(&buf, r, false)
 	out := buf.String()
 	for _, want := range []string{"3 tracked processes started before it, 1 count as stale: 0 confirmed deaf, 1 expected deaf, 0 alive, 0 no watcher, 1 unknown, 1 expected fine", "runtime: fake signal for air", "evidence by runtime:"} {
 		if !strings.Contains(out, want) {

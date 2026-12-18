@@ -121,7 +121,7 @@ func TestNotEnoughDataAfterAFewHours(t *testing.T) {
 		t.Fatalf("wait %v / %v, want %v", r.Footprint.WaitHours, r.WaitHours, want)
 	}
 	var buf bytes.Buffer
-	Render(&buf, r)
+	Render(&buf, r, false)
 	out := buf.String()
 	for _, s := range []string{"NOT ENOUGH DATA YET", "missing: 3 of 24 kept intervals", "when: about", "correlation is not proof"} {
 		if !strings.Contains(out, s) {
@@ -421,7 +421,7 @@ func TestLowerBoundIntervalsStayOutOfTheFit(t *testing.T) {
 		t.Fatalf("%d lower-bound intervals listed", n)
 	}
 	var buf bytes.Buffer
-	Render(&buf, r)
+	Render(&buf, r, false)
 	out := buf.String()
 	for _, s := range []string{"30 exact covering", "4 lower bound", "lower bnd   4 intervals", "2 grew more, 2 grew less", ">=   500000 new paths", "instance    fseventsd pid 100 up"} {
 		if !strings.Contains(out, s) {

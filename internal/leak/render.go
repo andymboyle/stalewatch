@@ -40,8 +40,10 @@ Limits: churn sees only the watched roots, fseventsd the whole volume; churn cou
 events, not distinct never-seen paths; top's footprint is coarse; string-table records arrive
 only when fseventsd logs them; correlation is not proof.`
 
-// Render prints the human report.
-func Render(w io.Writer, r Report) {
+// Render prints the human report. color colours the verdict words (SUPPORTS
+// green, CONTRADICTS red, NOT ENOUGH DATA YET yellow) in the result and
+// verdict lines.
+func Render(w io.Writer, r Report, color bool) {
 	fmt.Fprintf(w, "hypothesis  %s\n", r.Hypothesis)
 	start, _ := time.Parse(time.RFC3339, r.WindowStart)
 	fmt.Fprintf(w, "window      since %s (%s); %d fseventsd instances with memory samples\n",
@@ -51,13 +53,13 @@ func Render(w io.Writer, r Report) {
 			c.PID, format.HumanDuration(time.Duration(c.UptimeSeconds)*time.Second), format.HumanBytes(c.FirstFootprint),
 			format.HumanBytes(c.LastFootprint), signed(format.HumanBytes(c.GrowthBytes)), signed(humanBytesF(c.GrowthPerDayBytes)))
 	}
-	renderLine(w, "footprint", "memory footprint from top", r.Footprint)
-	renderLine(w, "string table", "string_table_count from fseventsd's state records", r.StringTable)
+	renderLine(w, "footprint", "memory footprint from top", r.Footprint, color)
+	renderLine(w, "string table", "string_table_count from fseventsd's state records", r.StringTable, color)
 	if r.UnattributedStates > 0 {
 		fmt.Fprintf(w, "            %d state records in the window came from fseventsd instances stalewatch never sampled (logged before it ran); not usable\n", r.UnattributedStates)
 	}
 
-	fmt.Fprintf(w, "\nverdict     %s\n", verdictLabel(r.Verdict))
+	fmt.Fprintf(w, "\nverdict     %s\n", verdictLabel(r.Verdict, color))
 	fmt.Fprintf(w, "            %s\n", r.Summary)
 	if r.Verdict == VerdictNotEnough {
 		// The per-measure "missing" lines above say what is missing; this
@@ -72,11 +74,11 @@ func Render(w io.Writer, r Report) {
 }
 
 // renderLine prints one measure's block.
-func renderLine(w io.Writer, title, source string, l Line) {
+func renderLine(w io.Writer, title, source string, l Line, color bool) {
 	fmt.Fprintf(w, "\n%s (%s; %s)\n", title, source, l.IntervalRule)
 	if len(l.Intervals) == 0 && l.InProgress == 0 {
 		fmt.Fprintln(w, "  intervals   none yet")
-		fmt.Fprintf(w, "  result      %s\n", verdictLabel(l.Verdict))
+		fmt.Fprintf(w, "  result      %s\n", verdictLabel(l.Verdict, color))
 		renderMissing(w, l)
 		return
 	}
@@ -88,7 +90,7 @@ func renderLine(w io.Writer, title, source string, l Line) {
 	fmt.Fprintln(w)
 	if l.Kept == 0 {
 		renderLowerBound(w, l)
-		fmt.Fprintf(w, "  result      %s\n", verdictLabel(l.Verdict))
+		fmt.Fprintf(w, "  result      %s\n", verdictLabel(l.Verdict, color))
 		renderMissing(w, l)
 		return
 	}
@@ -108,7 +110,7 @@ func renderLine(w io.Writer, title, source string, l Line) {
 			l.ClientIntervals, DefaultThresholds().MinClientIntervals)
 	}
 	renderLowerBound(w, l)
-	fmt.Fprintf(w, "  result      %s\n", verdictLabel(l.Verdict))
+	fmt.Fprintf(w, "  result      %s\n", verdictLabel(l.Verdict, color))
 	for _, reason := range l.Reasons {
 		fmt.Fprintf(w, "              %s\n", reason)
 	}
@@ -198,14 +200,15 @@ func humanHours(h float64) string {
 	return format.HumanDuration(time.Duration(h * float64(time.Hour)))
 }
 
-func verdictLabel(v string) string {
+// verdictLabel words a verdict; only the capitalised verdict word is coloured.
+func verdictLabel(v string, color bool) string {
 	switch v {
 	case VerdictSupports:
-		return "SUPPORTS the hypothesis"
+		return format.Green(color, "SUPPORTS") + " the hypothesis"
 	case VerdictContradicts:
-		return "CONTRADICTS the hypothesis"
+		return format.Red(color, "CONTRADICTS") + " the hypothesis"
 	}
-	return "NOT ENOUGH DATA YET"
+	return format.Yellow(color, "NOT ENOUGH DATA YET")
 }
 
 // signed prefixes a non-negative amount with "+".

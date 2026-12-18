@@ -56,6 +56,7 @@ import (
 	"github.com/andymboyle/stalewatch/internal/config"
 	"github.com/andymboyle/stalewatch/internal/daemon"
 	"github.com/andymboyle/stalewatch/internal/doctor"
+	"github.com/andymboyle/stalewatch/internal/format"
 	"github.com/andymboyle/stalewatch/internal/fseventsd"
 	"github.com/andymboyle/stalewatch/internal/helper"
 	"github.com/andymboyle/stalewatch/internal/hook"
@@ -120,6 +121,9 @@ Run by launchd or Claude Code:
 
 Environment:
   STALEWATCH_SESSION_PID=<pid>           hook, statusline: treat pid as the Claude Code session (testing)
+  NO_COLOR=<any>                         no colour anywhere, status line included
+  CLICOLOR_FORCE=1                       colour even when stdout is not a terminal (TERM=dumb too);
+                                         --json and hook never use colour
 `
 
 // newFlagSet returns a flag set whose --help prints "Usage: stalewatch
@@ -259,7 +263,7 @@ func run(cmd string, args []string) int {
 		if *asJSON {
 			printJSON(os.Stdout, r)
 		} else {
-			leak.Render(os.Stdout, r)
+			leak.Render(os.Stdout, r, stdoutColor())
 		}
 		return 0
 	case "services":
@@ -515,9 +519,18 @@ func runDoctor(paths config.Paths, asJSON bool) int {
 	if asJSON {
 		printJSON(os.Stdout, r)
 	} else {
-		doctor.Render(os.Stdout, r)
+		doctor.Render(os.Stdout, r, stdoutColor())
 	}
 	return r.ExitCode
+}
+
+// stdoutColor decides colour for a human-readable view printed to stdout: on
+// for a terminal, overridden by NO_COLOR, CLICOLOR_FORCE and TERM=dumb (rules
+// in format.ColorEnabled). JSON output never asks. The status line does not
+// use this: Claude Code runs it without a terminal, so it colours unless
+// NO_COLOR is set (runStatusline).
+func stdoutColor() bool {
+	return format.ColorEnabled(helper.IsTerminal(os.Stdout), os.LookupEnv)
 }
 
 // claudeDeadline is the hard limit for hook and statusline; past it they give up
@@ -636,7 +649,7 @@ func runStatus(paths config.Paths, asJSON bool, pid int) int {
 	if asJSON {
 		printJSON(os.Stdout, s)
 	} else {
-		report.RenderStatus(os.Stdout, s)
+		report.RenderStatus(os.Stdout, s, stdoutColor())
 	}
 	return s.ExitCode
 }
@@ -661,7 +674,7 @@ func runView(cmd string, paths config.Paths, asJSON bool, hours int) int {
 		if asJSON {
 			printJSON(os.Stdout, r)
 		} else {
-			report.RenderStale(os.Stdout, r)
+			report.RenderStale(os.Stdout, r, stdoutColor())
 		}
 	case "clients":
 		r, err := report.BuildClients(st, live)
@@ -681,7 +694,7 @@ func runView(cmd string, paths config.Paths, asJSON bool, hours int) int {
 		if asJSON {
 			printJSON(os.Stdout, r)
 		} else {
-			report.RenderHistory(os.Stdout, r)
+			report.RenderHistory(os.Stdout, r, stdoutColor())
 		}
 	}
 	return 0
