@@ -14,7 +14,7 @@ which of your processes a restart left silently deaf to file changes.
 - **Tells you which processes a restart broke.** Restarting `fseventsd`
   silently breaks FSEvents watchers that were already running in node (libuv),
   Bun and Python watchdog. The process stays alive, gets no more events and
-  reports no error. I actually measured this one
+  reports no error. Measured, not guessed
   ([docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)). After a restart,
   `stalewatch stale` lists your processes that started before it, grouped by
   terminal and git worktree, each with an evidence level: `no watcher`,
@@ -40,18 +40,18 @@ Because my Mac ground to a halt and it took me way too long to figure out why.
 
 I keep a lot of long-running terminals open at once. Mostly AI coding agents
 (Claude Code), each in its own git worktree with its own dev server, type
-checker and test watcher, and I leave them running for days. After about six
-weeks without a reboot, my 36 GB machine was swapping almost 19 GB and
+checker and test watcher, and I leave them running for days. After 42 days
+without a reboot (yes, I know), my 36 GB machine was swapping almost 19 GB and
 everything crawled. None of my own processes were the problem. It was
 `fseventsd`, a macOS system daemon I had never once thought about, sitting at
 about 25 GB.
 
-Restarting `fseventsd` fixed the memory right away: swap fell from about 18 GB
-to 7 GB. Great. Then the second problem showed up. Hot reload and type checking
-quietly stopped working in terminals all over the machine. Nothing crashed and
-nothing logged an error. The watchers had stopped being told about file
-changes, and that was it. I had a dozen tabs open and no way to tell which ones
-were broken, short of restarting every damn one of them.
+Restarting `fseventsd` fixed the memory right away. Swap fell from about 18 GB
+to 7 GB. But then the second problem showed up. Hot reload and type checking
+quietly stopped working in terminals all over the machine. Nothing crashed.
+Nothing logged an error. The watchers had stopped being told about file
+changes. And I had a dozen tabs open and no way to tell which ones were broken,
+short of restarting all of them.
 
 So stalewatch does the two things I wanted that day. It notices when
 `fseventsd` is growing before the machine falls over, and after a restart it
@@ -67,19 +67,17 @@ What I know:
   same growth on macOS 15 and later (see [Related projects](#related-projects)).
 - Restarting `fseventsd` (`sudo killall fseventsd`; launchd starts a new one at
   once) clears it.
-- A restart deafens already-running watchers in node `fs.watch` (and what is
-  built on it: chokidar 4+, Vite, `tsc --watch` on TypeScript 5), chokidar 3
-  (the `fsevents` module), @parcel/watcher, Bun and Python watchdog. In a
-  minimal C reproduction the deciding factor is where the FSEvents stream is
-  scheduled: a stream on a secondary thread's run loop (libuv's shape) goes
-  deaf, while streams on a dispatch queue or the main run loop survive. Polling
-  watchers, Go fsnotify (kqueue) and TypeScript 7's watcher keep working.
+- A restart breaks file watching in anything already running on node (Vite,
+  chokidar, @parcel/watcher, `tsc --watch` on TypeScript 5), Bun or Python
+  watchdog. Polling watchers, Go fsnotify and TypeScript 7 keep working. The
+  full table, and a small C program that reproduces it without any of those,
+  are in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 What I don't know:
 
-- **Why it grows.** Honestly, no idea yet. In two days of watching one machine,
+- **Why it grows.** No idea yet. In two days of watching one machine,
   hours with over a million file creations produced almost no memory growth, so
-  simple file churn doesn't explain it. My working guess, and it's only a
+  simple file churn doesn't explain it. My working guess, and it is only a
   guess, is a failure that starts late in an instance's life, after which paths
   pile up. `stalewatch leak` exists to test that from stalewatch's own data,
   and right now it says "not enough data yet". Details:
@@ -87,9 +85,8 @@ What I don't know:
 - Whether other macOS versions behave the same.
 
 Fair warning: everything above was measured on one Mac (macOS 14.6, Apple
-Silicon). That's a sample size of one. If you're on something else, I'd love
-your results; see [Help test other macOS
-versions](#help-test-other-macos-versions).
+Silicon). Sample size of one. If you're on something else, send me your
+results: [Help test other macOS versions](#help-test-other-macos-versions).
 
 ## Requirements
 
@@ -265,8 +262,8 @@ a build, test run or package install is running, or the load is high, it
 defers, for at most 30 minutes, or at once if the footprint reaches 8 GiB.
 
 It's off by default because every restart deafens whatever watchers are
-running at that moment. Only turn it on if you're fine with that trade. To turn it on: `stalewatch
-install-helper`, set `"auto_restart": {"enabled": true}` in the config, and
+running at that moment. Only turn it on if you're fine with that trade. To
+turn it on: `stalewatch install-helper`, set `"auto_restart": {"enabled": true}` in the config, and
 restart the daemon.
 
 ## Configuration
