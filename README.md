@@ -300,14 +300,11 @@ It never fails a prompt. Setup keeps every other setting, writes a backup
 first, refuses malformed JSON and will not replace another tool's status line
 without `--force`. `--remove` takes the entries out.
 
-What it looks like. The status line sits at the bottom of every Claude Code
-tab, and the last word changes (`ok`, `high`, `stale`):
+What it looks like (a mock-up, not a capture). The status line sits at the
+bottom of every Claude Code tab, and the last word changes (`ok`, `high`,
+`stale`):
 
-```
-> the page isn't picking up my css changes
-
-  fsev 8.5MB stale
-```
+<img src="docs/img/claude-code.svg" width="860" alt="Mock-up of a Claude Code session. The stalewatch status line reads fsev 8.5MB stale, and Claude runs stalewatch stale to find a Vite server that went deaf.">
 
 The hook never prints anything you see. It hands Claude a note, once per
 session, when there's something worth knowing. This is the real text for a tab
@@ -324,23 +321,6 @@ expected to receive no file events while reporting no error. Restart those if
 the task depends on them; `stalewatch stale` lists them by terminal and
 worktree. Outside edits to this session's settings may not be picked up until
 the user restarts this tab.
-```
-
-So a conversation can go like this (illustration, not a recording):
-
-```
-> the page isn't picking up my css changes
-
-* The file-event daemon restarted yesterday at 10:32, and the Vite server in
-  this worktree was started before that, so it's no longer being told about
-  file changes. Let me check.
-
-* Bash(stalewatch stale)
-  [confirmed deaf] [tty ttys003] ~/Code/myapp
-     41210  node  deaf  node  age 2d03h  node .../node_modules/.bin/vite
-
-* That's the one. Restart `bun run dev` in ttys003 and the changes will show
-  up. Nothing is wrong with your CSS.
 ```
 
 `stalewatch hook --explain` shows what the hook would say in the current tab.
