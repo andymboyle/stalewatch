@@ -20,4 +20,3 @@ jobs:
         with:
           version: v2.16.0
       - run: make build && ./bin/stalewatch version
-      - run: make universal
